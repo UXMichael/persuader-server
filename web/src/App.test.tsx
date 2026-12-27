@@ -1,0 +1,172 @@
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { App } from "./App";
+import * as api from "./api";
+import { readRequest } from "./pages/ConnectPage";
+import { setLanguage } from "./i18n";
+import de from "./locales/de.json";
+import en from "./locales/en.json";
+
+const fake = vi.hoisted(() => ({
+  routes: {} as Record<string, (body: unknown) => { status?: number; body?: unknown }>,
+  calls: [] as [string, unknown][],
+}));
+
+const INFO = {
+  name: "persuader-server",
+  version: "1.2.3",
+  providers: [
+    { id: "github", label: "GitHub", ready: false },
+    { id: "keycloak", label: "Keycloak", ready: true },
+  ],
+};
+const DATE = "2026-12-27T10:00:00Z";
+const ME = {
+  id: "1",
+  name: "Ada",
+  email: "ada@example.com",
+  role: "admin",
+  state: "active",
+  created_at: DATE,
+  last_login_at: DATE,
+  session: "s1",
+  identities: [{ provider: "keycloak", login: "ada" }],
+};
+const PROFILE = { id: "p1", user_id: "1", name: "Work", description: "", config: { model: "opus" }, version: 3, updated_at: DATE };
+
+const user = userEvent.setup();
+
+beforeEach(() => {
+  setLanguage("en");
+  window.history.replaceState(null, "", "/");
+  fake.calls = [];
+  fake.routes = {
+    "GET /api/v1/info": () => ({ body: INFO }),
+    "GET /api/v1/me": () => ({ body: ME }),
+    "GET /api/v1/users/me/profiles": () => ({ body: [PROFILE] }),
+  };
+  vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+    const key = `${init.method} ${path}`;
+    const sent = init.body ? JSON.parse(init.body as string) : undefined;
+    fake.calls.push([key, sent]);
+    const answer = fake.routes[key]?.(sent) ?? { status: 404, body: { error: "not_found" } };
+    const text = answer.body === undefined ? null : JSON.stringify(answer.body);
+    return new Response(text, { status: answer.status ?? 200 });
+  });
+});
+afterEach(cleanup);
+
+const signedOut = () => {
+  fake.routes["GET /api/v1/me"] = () => ({ status: 401, body: { error: "sign_in_required" } });
+};
+
+test("all texts are in both languages", () => {
+  const keys = (value: object, path = ""): string[] =>
+    Object.entries(value).flatMap(([key, inner]) =>
+      typeof inner === "string" ? [path + key] : keys(inner as object, `${path}${key}.`),
+    );
+  expect(keys(de)).toEqual(keys(en));
+});
+
+test("only providers that are set up can be used", async () => {
+  signedOut();
+  render(<App />);
+  expect(await screen.findByRole("button", { name: "Continue with Keycloak" })).toHaveProperty("disabled", false);
+  expect(screen.getByRole("button", { name: "Continue with GitHub" })).toHaveProperty("disabled", true);
+  expect(screen.getByText(/Not set up yet: GitHub/)).toBeTruthy();
+});
+
+test("a failed sign-in says why", async () => {
+  signedOut();
+  window.history.replaceState(null, "", "/?login_error=login_expired");
+  render(<App />);
+  expect((await screen.findByRole("alert")).textContent).toContain("took too long");
+});
+
+test("a new user waits and sees no pages", async () => {
+  fake.routes["GET /api/v1/me"] = () => ({ body: { ...ME, role: "user", state: "pending" } });
+  render(<App />);
+  expect(await screen.findByText("An administrator has to activate your account.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Profiles" })).toBeNull();
+});
+
+test("administration is for administrators only", async () => {
+  fake.routes["GET /api/v1/me"] = () => ({ body: { ...ME, role: "user" } });
+  window.history.replaceState(null, "", "/users");
+  render(<App />);
+  expect(await screen.findByRole("heading", { name: "My profiles" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Users" })).toBeNull();
+});
+
+test("a profile is saved over the version it was opened with, and mistakes are shown at the field", async () => {
+  fake.routes["PUT /api/v1/profiles/p1"] = () => ({
+    status: 422,
+    body: { error: "invalid", issues: [{ path: "/model", message: "is wrong" }] },
+  });
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Edit: Work" }));
+  const config = screen.getByLabelText("Settings (JSON)");
+  await user.clear(config);
+  await user.type(config, "no json");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(screen.getByText(/This is no valid JSON/)).toBeTruthy();
+  expect(fake.calls.some(([key]) => key.startsWith("PUT"))).toBe(false);
+
+  await user.clear(config);
+  await user.type(config, '{{"model": 1}');
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("is wrong")).toBeTruthy();
+  expect(config.getAttribute("aria-invalid")).toBe("true");
+  expect(fake.calls.at(-1)).toEqual([
+    "PUT /api/v1/profiles/p1",
+    { name: "Work", description: "", config: { model: 1 }, version: 3 },
+  ]);
+
+  fake.routes["PUT /api/v1/profiles/p1"] = () => ({ body: PROFILE });
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByRole("heading", { name: "My profiles" })).toBeTruthy();
+});
+
+test("a template fills a new profile", async () => {
+  fake.routes["POST /api/v1/users/me/profiles"] = () => ({ status: 201, body: PROFILE });
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "New profile" }));
+  await user.click(screen.getByRole("button", { name: "Project planning" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByRole("heading", { name: "My profiles" });
+  const [, sent] = fake.calls.find(([key]) => key.startsWith("POST"))!;
+  expect(sent).toMatchObject({ name: "Project planning", config: { "chat-mode": "ask" } });
+});
+
+test("an administrator activates a user and cannot change the own account", async () => {
+  const eve = { ...ME, id: "2", name: "Eve", email: null, role: "user", state: "pending" };
+  fake.routes["GET /api/v1/users"] = () => ({ body: [eve, ME] });
+  fake.routes["PATCH /api/v1/users/2"] = () => ({ body: eve });
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Users" }));
+  await user.click(await screen.findByRole("button", { name: "Activate: Eve" }));
+  await waitFor(() => expect(fake.calls).toContainEqual(["PATCH /api/v1/users/2", { state: "active" }]));
+  const own = screen.getByText("ada@example.com").closest("tr")!;
+  expect(within(own).queryByRole("button")).toBeNull();
+});
+
+test("a tool gets its code only after a yes, and on this computer", async () => {
+  const visit = vi.spyOn(api, "goTo").mockImplementation(() => {});
+  const challenge = "c".repeat(43);
+  fake.routes["POST /api/v1/device/grants"] = () => ({ body: { code: "abc" } });
+  window.history.replaceState(null, "", `/connect?name=persuader&port=5000&state=x%26y&challenge=${challenge}`);
+  render(<App />);
+  const allow = await screen.findByRole("button", { name: "Allow" });
+  expect(fake.calls.some(([key]) => key.startsWith("POST"))).toBe(false);
+  await waitFor(() => expect(allow).toHaveProperty("disabled", false));
+  await user.click(allow);
+  await waitFor(() => expect(visit).toHaveBeenCalledWith("http://127.0.0.1:5000/callback?code=abc&state=x%26y"));
+});
+
+test("an address of a tool is checked", () => {
+  const read = (port: string) =>
+    readRequest(new URLSearchParams({ name: "x", state: "s", challenge: "c".repeat(43), port }));
+  expect(read("5000")?.port).toBe("5000");
+  for (const port of ["", "80", "99999", "5000@evil.example", "5000/x"]) expect(read(port), port).toBeNull();
+});

@@ -1,0 +1,2 @@
+# Check out text files with LF on every platform: tests compare their exact text.
+* text=auto eol=lf

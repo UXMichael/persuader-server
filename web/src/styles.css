@@ -1,0 +1,106 @@
+/* Layout of the pages. Colors, type, spacing and components come from @uxmichael/glut: use its components and
+   tokens and add here only what arranges them. */
+:root {
+  background: var(--surface-page);
+}
+
+body {
+  margin: 0;
+}
+
+.app {
+  min-height: 100vh;
+  font: 400 14px/21px var(--font-text);
+}
+
+/* The entries wrap below the name on narrow screens. */
+.g-nav {
+  flex-wrap: wrap;
+  gap: 0 var(--space-5);
+  height: auto;
+  min-height: 56px;
+}
+
+.g-nav__links {
+  height: 56px;
+}
+
+.nav-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  min-height: 48px;
+  margin-left: auto;
+}
+
+.page {
+  display: grid;
+  gap: var(--space-5);
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: var(--space-6) var(--space-5);
+}
+
+.page--narrow {
+  width: 100%;
+  max-width: 480px;
+  margin-inline: auto;
+  box-sizing: border-box;
+}
+
+.page > * {
+  min-width: 0;
+}
+
+.stack {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.stack > * {
+  min-width: 0;
+}
+
+.stack > .g-segment {
+  justify-self: start;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.row--end {
+  justify-content: flex-end;
+}
+
+.g-panel > .row--end {
+  margin-top: var(--space-4);
+}
+
+.scroll {
+  overflow-x: auto;
+}
+
+.muted {
+  color: var(--ink-muted);
+}
+
+p.muted,
+.g-notice p {
+  margin: 0;
+}
+
+.version {
+  text-align: center;
+}
+
+.issues {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}

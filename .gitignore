@@ -1,1 +1,7 @@
+/target
+/.env
+node_modules/
+/web/dist/
+/desktop/gen/
 /.idea/
+*.iml
