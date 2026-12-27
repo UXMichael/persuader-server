@@ -6,6 +6,7 @@ use crate::{
     error::{ApiError, ApiResult},
     profiles,
     store::{Identity, Profile, Role, Session, State as AccountState, User},
+    system,
 };
 use axum::{
     Json, Router,
@@ -30,6 +31,8 @@ pub fn router() -> Router<App> {
         .route("/api/v1/users/{id}", patch(update_user).delete(delete_user))
         .route("/api/v1/users/{id}/profiles", get(user_profiles).post(create_profile))
         .route("/api/v1/profiles/{id}", get(profile).put(update_profile).delete(delete_profile))
+        .route("/api/v1/system", get(system::system))
+        .route("/api/v1/system/updates", get(system::updates))
         // Instead of the web interface, which answers everything else.
         .route("/api/{*path}", any(|| async { ApiError::NotFound }))
 }

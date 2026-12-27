@@ -1,9 +1,8 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import * as api from "./api";
-import { moved } from "./pages/BoardPage";
 import { readRequest } from "./pages/ConnectPage";
 import { setLanguage } from "./i18n";
 import de from "./locales/de.json";
@@ -152,6 +151,98 @@ test("an administrator activates a user and cannot change the own account", asyn
   expect(within(own).queryByRole("button")).toBeNull();
 });
 
+const TOPIC = {
+  id: "t1",
+  key: "tax-rules",
+  name: "Tax rules",
+  description: "",
+  language: "english",
+  everyone: false,
+  version: 2,
+  updated_at: DATE,
+  can_edit: true,
+  documents: 1,
+  passages: 3,
+};
+const DOCUMENT = { id: "d1", name: "vat.md", bytes: 1200, passages: 3, created_at: DATE, embedded: true, failed: false };
+const topicRoutes = (topic = TOPIC) => {
+  fake.routes["GET /api/v1/knowledge"] = () => ({ body: { semantic: true, topics: [topic] } });
+  fake.routes[`GET /api/v1/knowledge/topics/${topic.key}/documents`] = () => ({ body: [DOCUMENT] });
+  fake.routes[`GET /api/v1/knowledge/topics/${topic.key}/members`] = () => ({ body: [] });
+  fake.routes["GET /api/v1/users"] = () => ({ body: [ME] });
+};
+
+test("a new topic opens, takes documents and is searched by itself", async () => {
+  topicRoutes();
+  fake.routes["POST /api/v1/knowledge/topics"] = () => ({ status: 201, body: TOPIC });
+  let uploads = 0;
+  fake.routes["POST /api/v1/knowledge/topics/tax-rules/documents"] = () =>
+    uploads++ === 0
+      ? { status: 422, body: { error: "invalid", issues: [{ path: "content", message: "no text" }] } }
+      : { status: 201 };
+  const passage = { topic: "tax-rules", document_id: "d1", document: "vat.md", title: "VAT", line: 4, text: "19 %" };
+  fake.routes["POST /api/v1/knowledge/search"] = () => ({
+    body: { semantic: true, passages: [{ ...passage, similarity: 0.614 }] },
+  });
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Knowledge" }));
+  await user.click(await screen.findByRole("button", { name: "New topic" }));
+  await user.type(screen.getByLabelText("Name"), "Tax rules");
+  await user.click(screen.getByRole("button", { name: "Create topic" }));
+  expect(await screen.findByRole("heading", { name: "Tax rules" })).toBeTruthy();
+  expect(window.location.pathname).toBe("/knowledge/tax-rules");
+  const [, created] = fake.calls.find(([key]) => key === "POST /api/v1/knowledge/topics")!;
+  expect(created).toEqual({ name: "Tax rules", description: "", everyone: false, language: "english" });
+
+  // The second file is added although the first one is refused.
+  const input = screen.getByLabelText<HTMLInputElement>("Add documents", { selector: "input" });
+  await user.upload(input, [new File([""], "empty.md"), new File(["ä"], "ok.md")]);
+  expect(await screen.findByText("empty.md: no text")).toBeTruthy();
+  await waitFor(() => expect(fake.calls.filter(([key]) => key.endsWith("/documents")).length).toBeGreaterThan(3));
+  expect(fake.calls).toContainEqual([
+    "POST /api/v1/knowledge/topics/tax-rules/documents",
+    { name: "ok.md", content: "w6Q=" },
+  ]);
+
+  await user.click(screen.getByRole("tab", { name: "Try the search" }));
+  await user.type(screen.getByRole("searchbox"), "vat rate");
+  await user.click(screen.getByRole("button", { name: "Search" }));
+  expect(await screen.findByText("vat.md, Line 4")).toBeTruthy();
+  expect(screen.getByText("Similarity 61 %")).toBeTruthy();
+  expect(fake.calls.at(-1)![1]).toEqual({ topics: ["tax-rules"], query: "vat rate" });
+});
+
+test("an administrator gives a project a topic", async () => {
+  topicRoutes();
+  const project = { id: "p1", name: "A", description: "", version: 1, updated_at: DATE, teams: [], boards: [] };
+  const rights = { manage: true, can_delete: true };
+  const place = { parent: null, status: "running", phase: "initiating", priority: null };
+  const governance = { roles: [], assign: [], steps: [], documents: [] };
+  fake.routes["GET /api/v1/units/p1"] = () => ({ body: { ...project, kind: "project", ...place, ...rights, ...governance } });
+  let topics: object[] = [];
+  fake.routes["GET /api/v1/projects/p1"] = () => ({ body: { ...project, ...place, ...rights, topics } });
+  fake.routes["PUT /api/v1/projects/p1/topics/tax-rules"] = () => {
+    topics = [{ key: "tax-rules", name: "Tax rules" }];
+    return { status: 204 };
+  };
+  window.history.replaceState(null, "", "/projects/p1");
+  render(<App />);
+  await user.click(await screen.findByRole("combobox", { name: "Add topic" }));
+  await user.click(await screen.findByRole("option", { name: /Tax rules/ }));
+  await user.click(await screen.findByRole("button", { name: "Open: Tax rules" }));
+  expect(window.location.pathname).toBe("/knowledge/tax-rules");
+});
+
+test("who may only read a topic can change nothing", async () => {
+  topicRoutes({ ...TOPIC, can_edit: false });
+  fake.routes["GET /api/v1/me"] = () => ({ body: { ...ME, role: "user" } });
+  window.history.replaceState(null, "", "/knowledge/tax-rules");
+  render(<App />);
+  expect(await screen.findByText("vat.md")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Add documents|Delete/ })).toBeNull();
+  expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Documents 1", "Try the search"]);
+});
+
 test("a tool gets its code only after a yes, and on this computer", async () => {
   const visit = vi.spyOn(api, "goTo").mockImplementation(() => {});
   const challenge = "c".repeat(43);
@@ -172,112 +263,58 @@ test("an address of a tool is checked", () => {
   for (const port of ["", "80", "99999", "5000@evil.example", "5000/x"]) expect(read(port), port).toBeNull();
 });
 
-const MEMBERS = [
-  { id: "1", name: "Ada", role: "lead", active: true },
-  { id: "2", name: "Bob", role: "member", active: true },
-];
-const ITEM = {
-  number: 1,
-  kind: "task",
-  title: "Export orders",
-  description: "",
-  lane: "backlog",
-  assignee_id: null,
-  assignee: null,
-  author: "Ada",
-  comments: 0,
-  version: 1,
-  created_at: DATE,
-  updated_at: DATE,
-};
-const BOARD = {
-  id: "b1",
-  project_id: "x1",
-  project: { id: "x1", name: "Shop" },
-  name: "Sprint",
-  team_id: "t1",
-  version: 1,
-  teams: [{ id: "t1", name: "Web", members: MEMBERS }],
-  items: [ITEM, { ...ITEM, number: 2, title: "Import orders", assignee_id: "1", assignee: "Ada" }],
-  manage: false,
-};
-
-test("a lead adds a member and is asked before giving up the lead", async () => {
-  fake.routes["GET /api/v1/me"] = () => ({ body: { ...ME, role: "user" } });
-  const team = { id: "t1", name: "Web", description: "", version: 1, members: MEMBERS, manage: true };
-  fake.routes["GET /api/v1/teams"] = () => ({ body: [team] });
-  fake.routes["GET /api/v1/directory"] = () => ({
+test("the system page shows servers that need the update, and asks for updates only on request", async () => {
+  const server = { started_at: DATE, seen_at: DATE };
+  fake.routes["GET /api/v1/system"] = () => ({
     body: {
-      people: [...MEMBERS, { id: "3", name: "Eve" }].map(({ id, name }) => ({ id, name, email: null })),
-      teams: [{ id: "t1", name: "Web" }],
+      version: "0.10.0",
+      database: "PostgreSQL",
+      tables: { current: 4, pending: [], newer: false },
+      servers: [
+        { ...server, id: "a", name: "one", version: "0.10.0" },
+        { ...server, id: "b", name: "two", version: "0.9.0" },
+      ],
     },
   });
-  fake.routes["PUT /api/v1/teams/t1/members/3"] = () => ({ status: 204 });
-  window.history.replaceState(null, "", "/teams");
+  fake.routes["GET /api/v1/system/updates"] = () => ({ status: 502, body: { error: "updates_unreachable" } });
   render(<App />);
-  await user.click(await screen.findByLabelText("Add a member"));
-  expect(screen.queryByRole("option", { name: /Bob/ })).toBeNull();
-  await user.click(screen.getByRole("option", { name: /Eve/ }));
-  await waitFor(() => expect(fake.calls).toContainEqual(["PUT /api/v1/teams/t1/members/3", { role: "member" }]));
+  await user.click(await screen.findByRole("button", { name: "System" }));
+  expect(await screen.findByText(/bring all of them to version 0\.10\.0/)).toBeTruthy();
+  expect(within(screen.getByRole("row", { name: /two/ })).getByText("Needs the update")).toBeTruthy();
+  expect(within(screen.getByRole("row", { name: /one/ })).queryByText("Needs the update")).toBeNull();
+  expect(fake.calls.some(([key]) => key.endsWith("/updates"))).toBe(false);
 
-  await user.selectOptions(screen.getByLabelText("Role of Ada"), "member");
-  expect(screen.getByText("Give up your own lead of “Web”?")).toBeTruthy();
-  expect(fake.calls.some(([key]) => key.endsWith("/members/1"))).toBe(false);
-  expect(screen.queryByRole("button", { name: "New team" })).toBeNull();
+  const check = screen.getByRole("button", { name: "Check for updates" });
+  await user.click(check);
+  expect((await screen.findByRole("alert")).textContent).toContain("cannot be reached");
+
+  fake.routes["GET /api/v1/system/updates"] = () => ({
+    body: { available: { version: "0.11.0", url: "https://example.com/0.11.0" } },
+  });
+  await user.click(check);
+  expect(await screen.findByText("Version 0.11.0 is available.")).toBeTruthy();
+  expect(screen.getByText("persuader-server update")).toBeTruthy();
 });
 
-test("a new project belongs to the chosen teams", async () => {
+test("projects and their boards are pages of the shared package", async () => {
   fake.routes["GET /api/v1/projects"] = () => ({ body: [] });
   fake.routes["GET /api/v1/teams"] = () => ({ body: [] });
-  fake.routes["GET /api/v1/directory"] = () => ({ body: { people: [], teams: [{ id: "t1", name: "Web" }] } });
+  fake.routes["GET /api/v1/directory"] = () => ({ body: { people: [], teams: [{ id: "t1", name: "Web" }], units: [] } });
   fake.routes["POST /api/v1/projects"] = () => ({ status: 201, body: { id: "x1" } });
-  window.history.replaceState(null, "", "/projects");
   render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Projects" }));
   await user.click(await screen.findByRole("button", { name: "New project" }));
   await user.type(screen.getByLabelText("Name"), "Shop");
   await user.click(await screen.findByLabelText("Web"));
   await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(window.location.pathname).toBe("/projects/x1"));
-  expect(fake.calls).toContainEqual(["POST /api/v1/projects", { name: "Shop", description: "", teams: ["t1"] }]);
-});
-
-test("a work item is moved, and unsaved text is not lost", async () => {
-  fake.routes["GET /api/v1/boards/b1"] = () => ({ body: BOARD });
-  fake.routes["GET /api/v1/boards/b1/items/1/comments"] = () => ({ body: [] });
-  fake.routes["POST /api/v1/boards/b1/items/1/move"] = () => ({ status: 204 });
-  fake.routes["PUT /api/v1/boards/b1/items/1"] = () => ({ status: 409, body: { error: "outdated" } });
-  window.history.replaceState(null, "", "/boards/b1");
-  render(<App />);
-  const card = await screen.findByRole("button", { name: "Export orders" });
-  expect(screen.queryByRole("button", { name: "Board settings" })).toBeNull();
-  await user.click(card);
-  await user.selectOptions(screen.getByLabelText("Lane"), "ready");
-  const move = ["POST /api/v1/boards/b1/items/1/move", { lane: "ready", before: null }];
-  await waitFor(() => expect(fake.calls).toContainEqual(move));
-
-  await user.type(screen.getByLabelText("Title"), "!");
-  await user.selectOptions(screen.getByLabelText("Assigned to"), "2");
-  await user.click(screen.getByRole("button", { name: "Import orders" }));
-  await user.click(screen.getByRole("button", { name: "Keep editing" }));
-  await user.click(screen.getByRole("button", { name: "Save" }));
-  expect(await screen.findByText(/Somebody else changed the entry/)).toBeTruthy();
-  expect(screen.getByLabelText("Title")).toHaveProperty("value", "Export orders!");
   expect(fake.calls).toContainEqual([
-    "PUT /api/v1/boards/b1/items/1",
-    { kind: "task", title: "Export orders!", description: "", assignee_id: "2", version: 1 },
+    "POST /api/v1/projects",
+    { name: "Shop", description: "", parent_id: null, teams: ["t1"] },
   ]);
 
-  await user.click(screen.getByRole("button", { name: "Close" }));
-  await user.click(screen.getByRole("button", { name: "Discard" }));
-  await user.click(screen.getByLabelText("Only my items"));
-  expect(screen.queryByRole("button", { name: "Export orders" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Import orders" })).toBeTruthy();
-});
-
-test("a moved item goes where the server puts it", () => {
-  const items = [1, 2, 3].map((number) => ({ ...ITEM, number }) as api.WorkItem);
-  const numbers = (next: api.WorkItem[]) => next.map(({ number, lane }) => `${number} ${lane}`);
-  expect(numbers(moved(items, 3, "backlog", 1))).toEqual(["3 backlog", "1 backlog", "2 backlog"]);
-  // 1 is in another lane, so it is no place.
-  expect(numbers(moved(items, 2, "ready", 1))).toEqual(["1 backlog", "3 backlog", "2 ready"]);
+  // The language of the app counts there, too.
+  act(() => setLanguage("de"));
+  await user.click(screen.getByRole("button", { name: "Projekte" }));
+  expect(await screen.findByRole("button", { name: "Neues Projekt" })).toBeTruthy();
 });

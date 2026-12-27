@@ -22,6 +22,11 @@ body {
 }
 
 .g-nav__links {
+  flex-wrap: wrap;
+  height: auto;
+}
+
+.g-nav__link {
   height: 56px;
 }
 
@@ -110,10 +115,9 @@ p.muted,
   overflow-wrap: anywhere;
 }
 
-/* Forms and details at the edge of the window, whatever the page has scrolled to. */
-.g-drawer.side {
-  position: fixed;
-  z-index: 10;
+.search > .g-input {
+  flex: 1;
+  min-width: 200px;
 }
 
 .choices {
@@ -131,17 +135,6 @@ p.muted,
   font-weight: 600;
 }
 
-.pair {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: var(--space-4);
-}
-
-.section-title {
-  margin: 0;
-  font: 600 16px/24px var(--font-display);
-}
-
 .written {
   margin: 0;
   white-space: pre-wrap;
@@ -153,32 +146,13 @@ p.muted,
   max-width: 1600px;
 }
 
-.board-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: var(--space-2) var(--space-3);
+/* More tabs than a phone is wide: they scroll, not the page. The line below the active one needs a pixel. */
+.tabs-scroll {
+  overflow-x: auto;
+  padding-bottom: 1px;
 }
 
-.board-title {
-  margin: 0;
-  font: 600 24px/32px var(--font-display);
-  overflow-wrap: anywhere;
-}
-
-.board-head > .g-badge {
-  margin-bottom: var(--space-1);
-}
-
-.board-actions {
-  gap: var(--space-2) var(--space-4);
-  margin-left: auto;
-}
-
-.page--wide > .g-kanban {
-  min-height: 420px;
-}
-
-.item-foot {
-  justify-content: space-between;
+.document-link {
+  color: var(--brand-strong);
+  overflow-wrap: break-word;
 }

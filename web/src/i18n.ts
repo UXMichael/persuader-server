@@ -46,6 +46,15 @@ export function setLanguage(next: Language) {
 }
 
 export const useTexts = () => useTranslation().t;
+export const useLanguage = () => useTranslation().i18n.language as Language;
 
 export const formatDate = (value: string) =>
   new Intl.DateTimeFormat(language(), { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+
+const UNITS = ["byte", "kilobyte", "megabyte"];
+
+export function formatBytes(bytes: number): string {
+  const step = bytes < 1000 ? 0 : bytes < 1_000_000 ? 1 : 2;
+  const format = { style: "unit", unit: UNITS[step], maximumFractionDigits: step === 2 ? 1 : 0 } as const;
+  return new Intl.NumberFormat(language(), format).format(bytes / 1000 ** step);
+}

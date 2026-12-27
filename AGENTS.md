@@ -22,19 +22,27 @@ src/                  the server (axum)
                       proof.rs (device keys: checks the signature of a request, DPoP)
   api.rs              JSON interface below /api/v1
   profiles.rs         checks a profile against the config schema of persuader
+  knowledge/          topics with documents and their search: mod.rs (search, computing vectors), api.rs, text.rs (documents
+                      to passages), words.rs (keywords, BM25), embeddings.rs (embedding model), index.rs (LanceDB)
   projects.rs         teams, projects, boards and work items: who may see and change what (`Rights`)
+  pm2.rs              PM²: roles and their rights, statuses, phase gates, documents; no database
+  units.rs            requests for portfolios, programmes, roles, steps, documents and decisions
   db/                 one interface to PostgreSQL, MariaDB, SQL Server and Oracle; migrate.rs applies migrations/
+  backup.rs           saves the database to a file and reads it back, also into another kind of database
+  update.rs           `persuader-server update`; loads what .github/workflows/release.yml publishes
+  system.rs, web.rs   page "System" with the servers that run; the web interface from a folder or in the program
   store.rs, store/    all SQL, written once for all databases
   tests.rs            whole requests, each test with a database of its own
 crates/persuader-client/
                       for every persuader tool: sign-in through the browser, `servers.json` with the servers, their tokens
                       in the keychain, device keys, requests
 desktop/              Tauri app: web/ in a window; its Rust side holds the token and sends the requests
-web/                  React interface for browser and desktop app; api.ts has all calls, locales/ all texts (DE, EN)
+web/                  React interface for browser and desktop app; api.ts has all calls, locales/ its texts (DE, EN).
+                      Portfolios, projects, teams and boards are pages of workbench/packages/projects
 docker/keycloak/      test realm, imported by compose.yaml
 docker/caddy/         HTTPS and a public address for tests, used by compose.public.yaml
-core/                 submodule persuader: config schema and crates/persuader-config
-workbench/            submodule persuader-workbench: the component library packages/glut
+core/                 submodule persuader: config schema, crates/persuader-config and persuader-knowledge (LanceDB)
+workbench/            submodule persuader-workbench: the component library packages/glut and the pages packages/projects
 ```
 
 ## Commands
@@ -54,12 +62,25 @@ cd web && pnpm typecheck && pnpm test && pnpm build
 - **Never change files in `core/` or `workbench/`.** Change them in their repositories, then move the submodule.
 - Several servers run at the same time: keep nothing in memory that another server needs. Changes to the schema
   are new files in `migrations/`; the previous version must be able to work with it while servers are updated.
+- The LanceDB files of a server are only a copy of the table `embeddings`. What a search finds is read from the shared
+  database, so rights and deletions count at once. `Store::topics` alone decides who may read a topic.
 - SQL has to work with every database: read the top of `src/db/mod.rs`, and run the tests with all four when you
   change SQL or migrations. SQL Server allows only one path of `ON DELETE CASCADE` from one table to another.
+- `backup.rs` reads tables and columns from the migrations: write each column as `name {type} ...` on a line of its
+  own, new ones as `ALTER TABLE name ADD column {type}`. Migrations only add, and never fill a table with rows.
+  A table that refers to itself does so with one column, `name {uuid} REFERENCES table (id)`.
+- An update starts only on the computer of the server, never through the interface.
+- A release is a pushed tag `X.Y.Z` (no `v`) of the commit with that version in `Cargo.toml`. Do not rename the
+  archives: servers that are installed look for these names.
 - A new migration is a file in `migrations/` and a line in `MIGRATIONS` (`src/db/migrate.rs`). Released ones never
   change.
 - Interface: use Glut. A new component that is useful elsewhere goes into `packages/glut` of persuader-workbench,
   with stories. Texts are only in `web/src/locales/`, in both languages.
+- The pages for portfolios, projects, teams and boards belong to `packages/projects` of persuader-workbench, which
+  shows them, too. Change its `api.ts` together with the interface here, and keep the interface compatible: a
+  workbench can be older or newer than the server.
+- What a role may do is decided in `src/pm2.rs` only; the interface shows what the answers allow.
+- `units` has a row for a project or the organisation only once somebody needs it (`lock` in `src/store/units.rs`).
 - Secrets: tokens, codes and states are stored as hashes. Never log them. Profiles hold no API keys. No secret on
   the command line.
 - Tools connect with HTTPS and TLS 1.3 only, without HTTPS only to `localhost`. A token `<random>.<thumbprint>` is
@@ -70,8 +91,6 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   Only an email address that the provider has confirmed can make somebody an administrator.
 - Every request for a project, board or work item goes through `open_project` or `open_board`: who is in none of
   its teams gets "not found". Lanes and kinds are those of `core/crates/persuader-boards`.
-- SQL is kept simple, because other databases than PostgreSQL are planned: no arrays, triggers or partial indexes,
-  and no table that `ON DELETE CASCADE` reaches in two ways.
 - Accounts of several providers are connected only by the signed-in user, never by the email address.
 - Requests with the session cookie that change something need the header `x-persuader-request`.
 - A profile can name programs (MCP servers) and approval rules. A tool that uses profiles must ask its user before

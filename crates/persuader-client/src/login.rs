@@ -61,7 +61,7 @@ pub async fn login(url: &Url, name: &str, open: impl FnOnce(&Url) -> Result<()>)
     Ok(Server::new(url.clone(), Some(token), key))
 }
 
-/// Whether the server binds tokens to a device key. Servers before version 0.7 do not say.
+/// Whether the server binds tokens to a device key. Servers before version 0.9 do not say.
 async fn wants_key(url: &Url) -> Result<bool> {
     #[derive(Deserialize)]
     struct Info {

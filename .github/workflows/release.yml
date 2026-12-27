@@ -1,0 +1,105 @@
+# Builds the server with its web interface for every platform and publishes a release when a tag such as 1.2.3 is
+# pushed. `persuader-server update` loads the archives, so their names and content belong to its interface.
+name: Release
+
+on:
+  push:
+    tags: ["[0-9]+.[0-9]+.[0-9]+*"]
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+      - name: Check that the tag is the version of the program
+        run: grep -qxF "version = \"$GITHUB_REF_NAME\"" Cargo.toml
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: npm install --global pnpm@10
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir web test
+      - run: pnpm --dir web build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web
+          path: web/dist
+          if-no-files-found: error
+
+  build:
+    needs: web
+    strategy:
+      matrix:
+        include:
+          # Built on Ubuntu 22.04, so that the program also runs on older systems (glibc 2.35, OpenSSL 3).
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+            container: ubuntu:22.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            container: ubuntu:22.04
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    env:
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install tools
+        if: matrix.container
+        run: |
+          apt-get update
+          apt-get install --yes build-essential ca-certificates curl git libssl-dev pkg-config
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: web
+          path: web/dist
+      - run: rustup target add "$TARGET"
+      - run: cargo build --release --locked --features bundled-web --target "$TARGET"
+      - name: Pack
+        run: |
+          name="persuader-server-$TARGET"
+          program=persuader-server
+          if [ "$RUNNER_OS" = Windows ]; then program=persuader-server.exe; fi
+          mkdir "$name"
+          cp "target/$TARGET/release/$program" README.md LICENSE "$name"
+          "./$name/$program" --version
+          tar -czf "$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: persuader-server-${{ matrix.target }}
+          path: persuader-server-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: persuader-server-*
+          merge-multiple: true
+      # The release becomes visible only after all archives are uploaded.
+      - run: |
+          case "$GITHUB_REF_NAME" in *-*) prerelease=--prerelease ;; esac
+          gh release create "$GITHUB_REF_NAME" persuader-server-*.tar.gz --verify-tag --generate-notes $prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

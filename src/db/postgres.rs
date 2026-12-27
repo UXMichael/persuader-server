@@ -2,6 +2,7 @@
 
 use super::{CONNECT_TIMEOUT, CONNECTIONS, Error, Outcome, Result, Row, Value};
 use chrono::{DateTime, Utc};
+use futures_util::TryStreamExt;
 use serde_json::value::RawValue;
 use sqlx::{
     AssertSqlSafe, Column, Encode, PgConnection, PgPool, Row as _, Type, TypeInfo, ValueRef,
@@ -47,6 +48,18 @@ pub async fn run(
     let columns: Arc<[String]> = first.columns().iter().map(|column| column.name().to_owned()).collect();
     let rows = rows.iter().map(|row| Ok(Row::new(&columns, values(row)?))).collect::<Result<_>>()?;
     Ok(Outcome { rows, ..Outcome::default() })
+}
+
+/// Hands over one row after the other, without holding them all in memory.
+pub async fn stream(connection: &mut PgConnection, sql: String, each: &mut super::Each<'_>) -> Result<()> {
+    let mut rows = sqlx::query(AssertSqlSafe(sql)).fetch(connection);
+    let mut columns: Option<Arc<[String]>> = None;
+    while let Some(row) = rows.try_next().await.map_err(error)? {
+        let columns = columns
+            .get_or_insert_with(|| row.columns().iter().map(|column| column.name().to_owned()).collect());
+        each(Row::new(columns, values(&row)?))?;
+    }
+    Ok(())
 }
 
 fn bind(

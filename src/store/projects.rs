@@ -1,9 +1,10 @@
 //! Teams, projects, boards and work items.
 
-use super::{State, Store, all, found, name_taken, word};
+use super::{State, Store, all, found, name_taken, units, word};
 use crate::{
     db::{self, Row, Transaction},
     error::{ApiError, ApiResult},
+    pm2::{Status, UnitKind},
     values,
 };
 use anyhow::Result;
@@ -331,11 +332,20 @@ impl Store {
         all(rows, |row| Ok((row.get("project_id")?, row.get("team_id")?)))
     }
 
-    pub async fn create_project(&self, name: &str, description: &str, teams: &[Uuid]) -> ApiResult<Uuid> {
+    /// `parent` is the portfolio or programme it goes into.
+    pub async fn create_project(
+        &self,
+        name: &str,
+        description: &str,
+        teams: &[Uuid],
+        parent: Option<Uuid>,
+        status: Status,
+    ) -> ApiResult<Uuid> {
         const SQL: &str = "INSERT INTO projects (id, name, description) VALUES ($1, $2, $3)";
         let id = Uuid::new_v4();
         let mut transaction = self.db.begin().await?;
         transaction.execute(SQL, values![id, name, description]).await.map_err(name_taken)?;
+        units::insert(&mut transaction, id, UnitKind::Project, parent, status).await?;
         for team in teams {
             add_team(&mut transaction, id, *team).await?;
         }
@@ -343,6 +353,7 @@ impl Store {
         Ok(id)
     }
 
+    /// `place` is the portfolio or programme it moves to and its status there.
     pub async fn update_project(
         &self,
         id: Uuid,
@@ -350,6 +361,7 @@ impl Store {
         name: &str,
         description: &str,
         teams: &[Uuid],
+        place: Option<(Option<Uuid>, Status)>,
     ) -> ApiResult<()> {
         const SQL: &str =
             "UPDATE projects SET name = $3, description = $4, version = version + 1, updated_at = {now}
@@ -372,12 +384,19 @@ impl Store {
         for team in teams.iter().filter(|team| !before.contains(team)) {
             add_team(&mut transaction, id, *team).await?;
         }
+        if let Some((parent, status)) = place {
+            units::put_in_place(&mut transaction, id, parent, status).await?;
+        }
         transaction.commit().await?;
         Ok(())
     }
 
     pub async fn delete_project(&self, id: Uuid) -> ApiResult<()> {
-        found(self.db.execute("DELETE FROM projects WHERE id = $1", values![id]).await?)
+        let mut transaction = self.db.begin().await?;
+        found(transaction.execute("DELETE FROM projects WHERE id = $1", values![id]).await?)?;
+        transaction.execute("DELETE FROM units WHERE id = $1", values![id]).await?;
+        transaction.commit().await?;
+        Ok(())
     }
 
     // Boards
@@ -550,6 +569,9 @@ pub(super) async fn forget_user(transaction: &mut Transaction, user: Uuid) -> db
         "UPDATE work_items SET assignee_id = NULL WHERE assignee_id = $1",
         "UPDATE work_items SET author_id = NULL WHERE author_id = $1",
         "UPDATE work_item_comments SET author_id = NULL WHERE author_id = $1",
+        "UPDATE unit_documents SET author_id = NULL WHERE author_id = $1",
+        "UPDATE unit_documents SET approver_id = NULL WHERE approver_id = $1",
+        "UPDATE unit_decisions SET user_id = NULL WHERE user_id = $1",
     ] {
         transaction.execute(statement, values![user]).await?;
     }
@@ -572,6 +594,6 @@ async fn end_of(transaction: &mut Transaction, board: Uuid, lane: Lane) -> db::R
 }
 
 /// For changes that name the version they started from.
-fn current(rows: u64) -> ApiResult<()> {
+pub(super) fn current(rows: u64) -> ApiResult<()> {
     if rows == 0 { Err(ApiError::Outdated) } else { Ok(()) }
 }

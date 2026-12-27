@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import "@uxmichael/glut/styles.css";
 import "@uxmichael/glut/fonts.css";
+import "@uxmichael/persuader-projects/styles.css";
 import "./styles.css";
 
 followSystemTheme();

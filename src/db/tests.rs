@@ -223,9 +223,48 @@ async fn an_interrupted_update_goes_on_where_it_stopped() {
     }
     migrate::stop_after(&db, 3).await.unwrap();
     assert_eq!(migrate::status(&db).await.unwrap().current(), 0);
+    // Begun by a program with other statements.
+    let checksum = "SELECT checksum FROM schema_migrations";
+    let checksum: String = db.query_one(checksum, vec![]).await.unwrap().unwrap().get("checksum").unwrap();
+    let change = "UPDATE schema_migrations SET checksum = $1";
+    db.execute(change, values!["other"]).await.unwrap();
+    assert!(migrate::run(&db).await.is_err());
+    db.execute(change, values![checksum]).await.unwrap();
     migrate::run(&db).await.unwrap();
     assert_eq!(migrate::status(&db).await.unwrap().current(), migrate::latest());
     db.query("SELECT * FROM profiles", vec![]).await.unwrap();
+}
+
+/// Backups rely on it.
+#[tokio::test]
+async fn the_migrations_describe_all_columns() {
+    let db = ready().await;
+    let sql = match db.kind() {
+        Kind::Postgres => {
+            "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'"
+        }
+        Kind::MariaDb => {
+            "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = database()"
+        }
+        Kind::Mssql => "SELECT table_name, column_name FROM information_schema.columns",
+        Kind::Oracle => {
+            "SELECT lower(table_name) AS table_name, lower(column_name) AS column_name FROM user_tab_columns"
+        }
+    };
+    let mut found: Vec<(String, String)> = Vec::new();
+    for row in db.query(sql, vec![]).await.unwrap() {
+        let table: String = row.get("table_name").unwrap();
+        if !table.starts_with("schema_") {
+            found.push((table, row.get("column_name").unwrap()));
+        }
+    }
+    let mut described: Vec<_> = migrate::tables(|_| true)
+        .into_iter()
+        .flat_map(|table| table.columns.into_iter().map(move |(column, _)| (table.name.clone(), column)))
+        .collect();
+    found.sort();
+    described.sort();
+    assert_eq!(found, described);
 }
 
 #[tokio::test]
@@ -235,13 +274,49 @@ async fn a_database_of_a_version_before_0_5_is_taken_over() {
         return;
     }
     db.execute("CREATE TABLE _sqlx_migrations (version {long}, success {bool})", vec![]).await.unwrap();
-    db.execute("INSERT INTO _sqlx_migrations VALUES (1, true), (3, false)", vec![]).await.unwrap();
+    // All migrations, so that this test need not change with a new one.
+    for migration in migrate::MIGRATIONS {
+        let values = values![migration.version, migration.version == 1];
+        db.execute("INSERT INTO _sqlx_migrations VALUES ($1, $2)", values).await.unwrap();
+    }
     let status = migrate::status(&db).await.unwrap();
-    assert_eq!((status.current(), status.pending), (1, vec!["projects"]));
-    db.execute("UPDATE _sqlx_migrations SET success = true", vec![]).await.unwrap();
-    assert!(migrate::status(&db).await.unwrap().pending.is_empty());
-    // Its tables are there already, so nothing is created.
+    assert_eq!((status.current(), status.pending.len()), (1, migrate::MIGRATIONS.len() - 1));
+    db.execute("UPDATE _sqlx_migrations SET success = true WHERE version <> 5", vec![]).await.unwrap();
+    assert_eq!(migrate::status(&db).await.unwrap().pending, ["servers"]);
+    // Its tables are there already, so only the new one is created.
     migrate::run(&db).await.unwrap();
     let status = migrate::status(&db).await.unwrap();
-    assert_eq!((status.current(), status.pending.len()), (3, 0));
+    assert_eq!((status.current(), status.pending.len()), (migrate::latest(), 0));
+}
+
+#[tokio::test]
+async fn rows_can_be_read_one_by_one() {
+    let db = empty().await;
+    db.execute("CREATE TABLE files (id {long} PRIMARY KEY, content {bytes})", vec![]).await.unwrap();
+    let content = |id: i64| vec![id as u8; 10_000];
+    for id in 0..25 {
+        db.execute("INSERT INTO files (id, content) VALUES ($1, $2)", values![id, content(id)])
+            .await
+            .unwrap();
+    }
+    let mut transaction = db.begin().await.unwrap();
+    let mut next = 0;
+    let sql = "SELECT id, content FROM files ORDER BY id";
+    let mut each = |row: Row| {
+        assert_eq!(row.get::<i64>("id")?, next);
+        assert_eq!(row.get::<Vec<u8>>("content")?, content(next));
+        next += 1;
+        Ok(())
+    };
+    transaction.stream(sql, &mut each).await.unwrap();
+    assert_eq!(next, 25);
+    transaction.stream("SELECT id FROM files WHERE id > 99", &mut |_| panic!("no rows")).await.unwrap();
+
+    let mut count = 0;
+    let mut each = |_| {
+        count += 1;
+        if count == 3 { Err(Error::new("enough")) } else { Ok(()) }
+    };
+    assert!(transaction.stream(sql, &mut each).await.unwrap_err().to_string().contains("enough"));
+    assert_eq!(count, 3);
 }

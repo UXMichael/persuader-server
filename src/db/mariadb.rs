@@ -2,6 +2,7 @@
 
 use super::{CONNECT_TIMEOUT, CONNECTIONS, Error, Outcome, Result, Row, Value};
 use chrono::{DateTime, NaiveDateTime, Utc};
+use futures_util::TryStreamExt;
 use sqlx::{
     AssertSqlSafe, Column, Executor, MySqlConnection, MySqlPool, Row as _, Type, TypeInfo, ValueRef,
     mysql::{MySqlArguments, MySqlPoolOptions, MySqlRow},
@@ -46,6 +47,31 @@ pub async fn run(
     let columns: Arc<[String]> = first.columns().iter().map(|column| column.name().to_lowercase()).collect();
     let rows = rows.iter().map(|row| Ok(Row::new(&columns, values(row)?))).collect::<Result<_>>()?;
     Ok(Outcome { rows, ..Outcome::default() })
+}
+
+/// Ends the empty transaction and begins one that keeps to the rows of this moment.
+pub async fn freeze(connection: &mut MySqlConnection) -> Result<()> {
+    for sql in [
+        "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+        "START TRANSACTION WITH CONSISTENT SNAPSHOT",
+        // For the transactions after this one.
+        "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED",
+    ] {
+        connection.execute(sql).await.map_err(error)?;
+    }
+    Ok(())
+}
+
+/// Hands over one row after the other, without holding them all in memory.
+pub async fn stream(connection: &mut MySqlConnection, sql: String, each: &mut super::Each<'_>) -> Result<()> {
+    let mut rows = sqlx::query(AssertSqlSafe(sql)).fetch(connection);
+    let mut columns: Option<Arc<[String]>> = None;
+    while let Some(row) = rows.try_next().await.map_err(error)? {
+        let columns = columns
+            .get_or_insert_with(|| row.columns().iter().map(|column| column.name().to_lowercase()).collect());
+        each(Row::new(columns, values(&row)?))?;
+    }
+    Ok(())
 }
 
 fn bind(

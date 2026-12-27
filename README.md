@@ -6,18 +6,21 @@ have and keep environment profiles here, for example one for planning and one fo
 servers. Administrators manage the users and their profiles.
 
 - **Server** with a JSON interface and a web interface, in German and English
-- **Projects** with teams and Kanban boards, see [below](#projects-teams-and-boards)
+- **Portfolios, programmes and projects** after PM², with its roles, phases and documents, see
+  [below](#portfolios-programmes-and-projects-after-pm)
+- **Teams and Kanban boards**, any number for each project, see [below](#projects-teams-and-boards)
 - **Desktop app** for Windows, macOS (Apple Silicon) and Linux with the same interface
 - **Sign-in** with GitHub, GitLab, Google and Keycloak
+- **Knowledge** in topics such as "Tax rules in Europe" that are searched separately (RAG)
 - **Databases**: PostgreSQL, MariaDB, SQL Server and Oracle
 - **Several servers** with the same database act as one
 
 The command line version and the workbench do not read profiles from the server yet. `crates/persuader-client` has
-the sign-in and the requests for them.
+the sign-in and the requests for them, also for searching the knowledge.
 
 ## Try it
 
-Needs Rust 1.94+, Node.js 22+, pnpm and Docker. On Windows use `copy` instead of `cp`.
+Needs Rust 1.95+, Node.js 22+, pnpm and Docker. On Windows use `copy` instead of `cp`.
 
 ```sh
 git submodule update --init
@@ -27,6 +30,8 @@ pnpm install
 pnpm --dir web build
 cargo run
 ```
+
+The first build takes several minutes, mostly for the vector database LanceDB.
 
 Open http://localhost:8420 and continue with Keycloak:
 
@@ -87,6 +92,37 @@ Whoever signs in for the first time waits for an administrator. Administrators f
 in `PERSUADER_SERVER_ADMINS`, if the provider has confirmed them. GitLab passes on an address only when it is public
 in the GitLab profile. One user can connect several providers on the page "Account".
 
+## Knowledge
+
+On the page "Knowledge" administrators create topics and decide who may read each one: all users or selected ones, who
+may also get the right to change its documents. A document is a PDF or a text file in UTF-8 of up to 20 MB. The tab
+"Try the search" shows what a client would get.
+
+Clients address a topic by its key, which is made from the first name: "Tax rules in Europe" becomes
+`tax-rules-in-europe`. A search looks only into the topics it names. On the page of a project administrators choose its
+topics, so that project A uses `tax-rules-in-europe` and project B `spend-categories`: whoever sees the project, through
+a team or a role of PM², may then read them, and `GET /api/v1/projects` lists their keys. Such a search:
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"topics": ["tax-rules-in-europe"], "query": "reduced VAT rate", "limit": 5}' \
+  http://localhost:8420/api/v1/knowledge/search
+```
+
+`GET /api/v1/knowledge` lists the topics of the user. In Rust, `persuader_client::knowledge` has both.
+
+The search ranks by keywords. With an embedding model behind an OpenAI-compatible interface it also ranks by meaning:
+
+```
+PERSUADER_SERVER_EMBEDDING_URL=http://localhost:1234/v1
+PERSUADER_SERVER_EMBEDDING_MODEL=text-embedding-nomic-embed-text-v1.5
+```
+
+The texts of the documents and the queries go to that model. All servers must name the same one; after a change, the
+documents are prepared again. Documents, texts and vectors are in the database. Each server copies the vectors into a
+LanceDB database in its data directory, needs no backup of it and builds it again when it is missing. Servers with
+different databases need different data directories.
+
 ## Options
 
 As environment variable, in `.env` or on the command line (`--listen`, ...); `cargo run -- --help` lists all.
@@ -99,7 +135,14 @@ As environment variable, in `.env` or on the command line (`--listen`, ...); `ca
 | `PERSUADER_SERVER_PUBLIC_URL` | `http://localhost:8420` | address in the browser, without a path |
 | `PERSUADER_SERVER_ADMINS` | | email addresses of administrators, separated by commas |
 | `PERSUADER_SERVER_DEVICE_KEYS` | `false` | bind the tokens of tools to their device, see "Security of the connection" |
-| `PERSUADER_SERVER_WEB_DIR` | `web/dist` | the built web interface |
+| `PERSUADER_SERVER_WEB_DIR` | | the built web interface; a release has it in the program, otherwise `web/dist` |
+| `PERSUADER_SERVER_DATA_DIR` | `data` | the vector database of this server |
+| `PERSUADER_SERVER_EMBEDDING_URL`, `_MODEL` | | embedding model for the search by meaning |
+| `PERSUADER_SERVER_EMBEDDING_API_KEY` | | its key, if it needs one; only as a variable |
+| `PERSUADER_SERVER_NAME` | name of the computer | name of this server on the page "System" |
+| `PERSUADER_SERVER_BACKUP_DIR` | `backups` | where an update saves the database |
+| `PERSUADER_SERVER_RESTART` | | command that restarts the server after an update |
+| `PERSUADER_SERVER_UPDATE_URL` | releases on GitHub | list of the releases, for a copy in your own network |
 | `PERSUADER_SERVER_GITHUB`, `_GITLAB`, `_GOOGLE` | `true` | offer this provider |
 | `PERSUADER_SERVER_KEYCLOAK` | `false` | offer Keycloak |
 | `..._URL` of a provider | public address | your own GitLab, GitHub Enterprise or Keycloak realm |
@@ -120,6 +163,42 @@ that boards of persuader have. Everybody can move, change, assign and comment on
 Leads see the names and email addresses of all active users, to find new members. The page of a board asks for the
 changes of others every ten seconds. The agents of persuader do not work on these boards yet; its own boards stay
 separate until then.
+
+## Portfolios, programmes and projects after PM²
+
+[PM²](https://pm2.europa.eu) is the project management method of the European Commission. A portfolio holds programmes
+and projects, a programme holds projects. A project outside of a portfolio works as before and runs at once.
+
+**Way of a project.** In a portfolio a programme or project starts as a candidate: identified, evaluated, prioritised,
+approved. Once started it goes through the phases Initiating, Planning, Executing and Closing. Before a phase gate
+opens, these documents have to be approved, or waived with a reason:
+
+| Step | Project | Programme |
+|---|---|---|
+| Approve | Project Initiation Request | Programme Initiation Request |
+| Initiating to Planning | Business Case, Project Charter | Business Case, Programme Charter |
+| Planning to Executing | Project Handbook, Project Work Plan | Programme Handbook, Programme Work Plan |
+| End | Project-End Report | Programme-End Report |
+
+All other documents of PM² are there as templates, too. Texts are Markdown, each with its current and its approved
+version. Every decision is kept in the history with its author, time and note.
+
+**Roles give rights**, in the unit where somebody has them and in everything below. They come on top of the rights of
+teams, and administrators may do everything.
+
+| Role | May above all |
+|---|---|
+| Portfolio Directing Group (all portfolios) | create portfolios; approve, reject, suspend and terminate |
+| Portfolio Support Office (all portfolios) | evaluate, prioritise |
+| Portfolio Manager | create programmes and projects in the portfolio, evaluate, prioritise |
+| Programme Owner, Project Owner | open phase gates, approve documents; the Programme Owner also approves its projects |
+| Programme Manager, Project Manager | write most documents, give roles; the Project Manager also manages the boards |
+| Business Manager and the other roles | write the documents that PM² gives them; roles of a project work on its boards |
+
+`src/pm2.rs` has the complete rules with their sources in the guides. Roles above a project let somebody look at its
+boards, not change them. Where PM² names a committee as approver, its chair approves here.
+
+The pages come from the package `@uxmichael/persuader-projects` of persuader-workbench, which shows the same ones.
 
 ## Security of the connection
 
@@ -168,6 +247,44 @@ tests run with every database, for example
 For SQL Server use `mssql://sa:Persuader-1@localhost:1434/master?trust-certificate=true`, for Oracle
 `oracle://system:persuader@localhost:1522/FREEPDB1`.
 
+## Install and update
+
+A [release](https://github.com/UXMichael/persuader-server/releases) has one archive for each platform: Linux on x86-64
+and ARM (glibc 2.35 and OpenSSL 3, for example Ubuntu 22.04 or Debian 12), macOS on Apple Silicon and Windows. It
+contains the program with the web interface. Put it into a folder of its own with an `.env` file, and run it as a
+service, for example with systemd and `WorkingDirectory=` set to that folder.
+
+```sh
+persuader-server update --check
+persuader-server update --restart "systemctl restart persuader-server"
+```
+
+Run it in the folder of the server, as a user who may write there. The update
+
+1. loads the release and compares its checksum with the one that GitHub names,
+2. starts the new program to see that it runs here and reaches the database,
+3. saves the database to `backups/`, if tables will change,
+4. updates the tables,
+5. swaps the program and keeps the old one as `persuader-server.old`,
+6. restarts the server, if it knows how.
+
+Until then the old version goes on working, also when a step fails. Changes to the tables only add something, so
+several servers with one database can be updated **one after another without a break**; the previous version works with
+the new tables. The page "System" shows administrators which servers still need the update. It does not start one:
+whoever takes over a session must not be able to change the program.
+
+- **A certain version**: `update --version 1.2.3`, also an older one or a beta.
+- **Without internet**: load the archive elsewhere and use `update --file persuader-server-....tar.gz`. Check the
+  checksum yourself then.
+- **Back to the old version**: put `persuader-server.old` back and restart. The tables can stay as they are.
+- **Back to the old data**: `persuader-server restore backups/....backup` with the address of an **empty** database.
+  Everything after the backup is lost.
+
+`persuader-server backup <file>` saves the database at any time. The file has everything, including email addresses,
+so keep it as safe as the database. It can be restored into **another kind of database**, for example to move from
+PostgreSQL to Oracle: stop all servers, `backup`, change `PERSUADER_SERVER_DATABASE_URL`, `restore`, start. For large
+databases and regular backups use the tools of the database, and `update --no-backup`.
+
 ## Behind a proxy and with several servers
 
 The server speaks HTTP; a proxy in front brings HTTPS. With Caddy:
@@ -189,7 +306,7 @@ and a user stays signed in when one fails. For protection against a failure of t
 with replication. To try two servers on one computer:
 
 ```sh
-cargo run -- --listen 127.0.0.1:8421 --public-url http://localhost:8421
+cargo run -- --listen 127.0.0.1:8421 --public-url http://localhost:8421 --data-dir data2
 ```
 
 ## License

@@ -32,6 +32,8 @@ pub enum ApiError {
     NameTaken,
     /// The provider has no client id or secret.
     ProviderNotReady,
+    /// The list of releases cannot be loaded.
+    UpdatesUnreachable,
     BadRequest(&'static str),
     Invalid(Vec<Issue>),
     Internal(anyhow::Error),
@@ -66,6 +68,9 @@ impl IntoResponse for ApiError {
             Outdated => (StatusCode::CONFLICT, "outdated", "The entry was changed in the meantime."),
             NameTaken => (StatusCode::CONFLICT, "name_taken", "There is already an entry with this name."),
             ProviderNotReady => (StatusCode::CONFLICT, "provider_not_ready", "The provider is not set up."),
+            UpdatesUnreachable => {
+                (StatusCode::BAD_GATEWAY, "updates_unreachable", "The server could not ask for updates.")
+            }
             BadRequest(message) => (StatusCode::BAD_REQUEST, "bad_request", message),
             Invalid(issues) => {
                 let body =

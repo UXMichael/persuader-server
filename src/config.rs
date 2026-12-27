@@ -38,14 +38,43 @@ pub struct Options {
           action = ArgAction::Set)]
     pub auto_migrate: bool,
 
-    /// Directory with the built web interface.
-    #[arg(long, env = "PERSUADER_SERVER_WEB_DIR", default_value = "web/dist")]
-    pub web_dir: PathBuf,
+    /// Directory with the built web interface [default: the one in the program, or web/dist in development].
+    #[arg(long, env = "PERSUADER_SERVER_WEB_DIR")]
+    pub web_dir: Option<PathBuf>,
+
+    /// Name of this server on the page "System" [default: the name of the computer].
+    #[arg(long, env = "PERSUADER_SERVER_NAME")]
+    pub name: Option<String>,
+
+    /// List of the releases, in the format of GitHub. Another address is for a copy in your own network.
+    #[arg(
+        long,
+        env = "PERSUADER_SERVER_UPDATE_URL",
+        default_value = "https://api.github.com/repos/UXMichael/persuader-server/releases"
+    )]
+    pub update_url: Url,
 
     /// Email addresses, separated by commas, whose owners are administrators as soon as they sign in. The
     /// provider must have confirmed the address.
     #[arg(long, env = "PERSUADER_SERVER_ADMINS", value_delimiter = ',')]
     pub admins: Vec<String>,
+
+    /// Directory for the vector database of this server. It is built again when it is missing.
+    #[arg(long, env = "PERSUADER_SERVER_DATA_DIR", default_value = "data")]
+    pub data_dir: PathBuf,
+
+    /// Address of an OpenAI-compatible interface with an embedding model, such as http://localhost:1234/v1.
+    /// Without it knowledge is searched by keywords only.
+    #[arg(long, env = "PERSUADER_SERVER_EMBEDDING_URL")]
+    pub embedding_url: Option<Url>,
+
+    /// The embedding model. All servers must use the same.
+    #[arg(long, env = "PERSUADER_SERVER_EMBEDDING_MODEL", default_value = "")]
+    pub embedding_model: String,
+
+    /// From the environment only, as the client secrets below.
+    #[arg(skip = secret("PERSUADER_SERVER_EMBEDDING_API_KEY"))]
+    pub embedding_api_key: String,
 
     #[command(flatten)]
     pub github: GitHub,
@@ -65,7 +94,39 @@ pub enum Command {
         /// Only say what would be done.
         #[arg(long)]
         check: bool,
+        /// Answer with JSON, for scripts.
+        #[arg(long, requires = "check")]
+        json: bool,
     },
+    /// Save the database to a file. It contains everything, so keep it as safe as the database.
+    Backup { file: PathBuf },
+    /// Fill an empty database from a backup. It may be of another kind than the one that was saved.
+    Restore { file: PathBuf },
+    /// Install a new version: load it, save the database, update the tables and swap the program.
+    Update(UpdateOptions),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct UpdateOptions {
+    /// Only say whether there is a new version.
+    #[arg(long)]
+    pub check: bool,
+    /// This version instead of the newest one, for example an older one or a beta.
+    #[arg(long, value_name = "VERSION")]
+    pub version: Option<semver::Version>,
+    /// An archive that you have loaded yourself, for servers without access to the internet. Its checksum is not
+    /// checked.
+    #[arg(long, value_name = "ARCHIVE", conflicts_with_all = ["version", "check"])]
+    pub file: Option<PathBuf>,
+    /// Directory for the backup, which is made when the tables of the database change.
+    #[arg(long, env = "PERSUADER_SERVER_BACKUP_DIR", default_value = "backups")]
+    pub backup_dir: PathBuf,
+    /// Do not save the database, for example because you have just done it with its own tools.
+    #[arg(long)]
+    pub no_backup: bool,
+    /// Command that restarts the server, for example `systemctl restart persuader-server`.
+    #[arg(long, env = "PERSUADER_SERVER_RESTART", value_name = "COMMAND")]
+    pub restart: Option<String>,
 }
 
 /// Declares the options of a provider: they differ only in their names and defaults.
@@ -117,6 +178,7 @@ impl Options {
         let base = ["persuader-server", "--database-url", "unused"];
         let matches = command.get_matches_from(base.iter().chain(arguments));
         let mut options = Self::from_arg_matches(&matches).unwrap();
+        options.embedding_api_key.clear();
         options.github.client_secret.clear();
         options.gitlab.client_secret.clear();
         options.google.client_secret.clear();
@@ -130,6 +192,11 @@ impl Options {
             matches!(url.scheme(), "http" | "https") && url.path() == "/" && url.query().is_none(),
             "the public URL {url} must be http(s)://host[:port] without a path"
         );
+        ensure!(
+            self.embedding_url.is_some() != self.embedding_model.is_empty(),
+            "the embedding URL and the embedding model must be set together"
+        );
+        ensure!(self.embedding_model.chars().count() <= 255, "the name of the embedding model is too long");
         Ok(())
     }
 

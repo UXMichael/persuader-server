@@ -5,6 +5,7 @@
 
 mod key;
 mod keychain;
+pub mod knowledge;
 mod login;
 mod servers;
 
@@ -63,7 +64,9 @@ fn http() -> Result<reqwest::Client> {
         // The token goes to this server and nowhere else.
         .redirect(reqwest::redirect::Policy::none())
         .min_tls_version(tls::Version::TLS_1_3)
-        .timeout(Duration::from_secs(20))
+        .connect_timeout(Duration::from_secs(20))
+        // The server may have to read a long document before it answers.
+        .timeout(Duration::from_secs(120))
         .user_agent("persuader-client")
         .build()
         .context("could not set up the HTTP client")
