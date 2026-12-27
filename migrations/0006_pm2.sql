@@ -2,8 +2,8 @@
 -- for work that is under way.
 --
 -- A unit is what PM² governs. The unit of a project has the id of the project, and the one of the organisation,
--- which every portfolio belongs to, has the id 0. A project that a server without this migration has created gets
--- its unit with the first change.
+-- which every portfolio belongs to, has the id 0. The organisation and a project from before this migration get their
+-- unit with the first change; until then a project counts as one that runs outside of all portfolios.
 
 CREATE TABLE units (
     id            {uuid} PRIMARY KEY,
@@ -19,9 +19,6 @@ CREATE TABLE units (
     priority      {long}
 );
 CREATE INDEX units_parent ON units (parent_id);
-
-INSERT INTO units (id, kind) VALUES ('00000000-0000-0000-0000-000000000000', 'organisation');
-INSERT INTO units (id, kind) SELECT id, 'project' FROM projects;
 
 CREATE TABLE portfolios (
     id          {uuid} PRIMARY KEY REFERENCES units (id) ON DELETE CASCADE,

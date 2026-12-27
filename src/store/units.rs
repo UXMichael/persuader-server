@@ -162,18 +162,18 @@ fn table(kind: UnitKind) -> ApiResult<&'static str> {
 }
 
 impl Store {
-    /// All units but the organisation, by name.
+    /// All units but the organisation, by name, the projects last.
     pub async fn units(&self) -> Result<Vec<Unit>> {
         let mut units = Vec::new();
         for named in ["portfolios", "programmes", "projects"] {
             let sql = format!(
                 "SELECT u.id, u.kind, u.parent_id, u.status, u.status_before, u.phase, u.priority,
                      n.name, n.description, n.version
-                 FROM units u JOIN {named} n ON n.id = u.id ORDER BY lower(n.name), n.id"
+                 FROM units u JOIN {named} n ON n.id = u.id"
             );
             units.extend(all(self.db.query(&sql, vec![]).await?, Unit::read)?.into_iter().flatten());
         }
-        // Those that a server without units has just created.
+        // Those from before there were units.
         const NEW: &str = "SELECT id, name, description, version FROM projects
                            WHERE id NOT IN (SELECT id FROM units)";
         units.extend(all(self.db.query(NEW, vec![]).await?, |row| {
@@ -190,6 +190,7 @@ impl Store {
                 priority: None,
             })
         })?);
+        units.sort_by_cached_key(|unit| (unit.kind == UnitKind::Project, unit.name.to_lowercase(), unit.id));
         Ok(units)
     }
 
@@ -411,12 +412,19 @@ impl Store {
     }
 }
 
-/// Changes nothing, but lets others who change the unit wait. A project of a server without units gets its one.
+/// Changes nothing, but lets others who change the unit wait. The organisation and projects from before there were
+/// units get theirs.
 async fn lock(transaction: &mut Transaction, unit: Uuid) -> ApiResult<()> {
     const LOCK: &str = "UPDATE units SET kind = kind WHERE id = $1";
-    const CREATE: &str = "INSERT INTO units (id, kind) SELECT id, 'project' FROM projects WHERE id = $1";
+    const PROJECT: &str = "INSERT INTO units (id, kind) SELECT id, 'project' FROM projects WHERE id = $1";
+    const TOP: &str = "INSERT INTO units (id, kind) VALUES ($1, 'organisation')";
     if transaction.execute(LOCK, values![unit]).await? == 0 {
-        found(transaction.execute(CREATE, values![unit]).await?)?;
+        let sql = if unit == ORGANISATION { TOP } else { PROJECT };
+        // Another request may create it at the same moment.
+        let created = transaction.execute(sql, values![unit]).await;
+        found(created.map_err(|error| {
+            if error.is_unique_violation() { ApiError::Outdated } else { error.into() }
+        })?)?;
     }
     Ok(())
 }

@@ -244,11 +244,7 @@ async fn a_database_of_a_version_before_0_5_is_taken_over() {
     for table in ["users (id {uuid} PRIMARY KEY)", "projects (id {uuid} PRIMARY KEY)"] {
         db.execute(&format!("CREATE TABLE {table}"), vec![]).await.unwrap();
     }
-    db.execute("INSERT INTO projects VALUES ($1)", crate::values![uuid::Uuid::new_v4()]).await.unwrap();
     migrate::run(&db).await.unwrap();
     let status = migrate::status(&db).await.unwrap();
     assert_eq!((status.current(), status.pending.len()), (migrate::latest(), 0));
-    // A project that was there is a running one below the organisation.
-    let running = "SELECT COUNT(*) AS n FROM units WHERE kind = 'project' AND status = 'running'";
-    assert_eq!(db.query_one(running, vec![]).await.unwrap().unwrap().get::<i64>("n").unwrap(), 1);
 }
