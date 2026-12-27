@@ -8,6 +8,7 @@ use crate::{
     router,
     secret::challenge,
     store::{Account, Role, SessionKind, State, Store},
+    values,
 };
 use axum::{
     Json, Router,
@@ -365,6 +366,46 @@ async fn live_keycloak_signs_in() {
     assert_eq!(done.location(), "/");
     let me = read(&app, "/api/v1/me", &done.cookies()).await.body;
     assert_eq!((&me["role"], &me["name"]), (&json!("admin"), &json!("Ada Admin")));
+}
+
+#[tokio::test]
+async fn administrators_see_the_servers_and_updates() {
+    let db = ready().await;
+    let releases = json!([
+        { "tag_name": "99.1.0", "html_url": "https://example.com/99.1.0", "assets": [] },
+        { "tag_name": "0.1.0", "html_url": "https://example.com/0.1.0", "assets": [] },
+    ]);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/releases", listener.local_addr().unwrap());
+    let list = Router::new().route("/releases", get(|| async { Json(releases) }));
+    tokio::spawn(async move { axum::serve(listener, list).await });
+
+    let app = app(&db, &["--update-url", &url]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let (_, eve) = user(&app, "eve", Role::User).await;
+    for path in ["/api/v1/system", "/api/v1/system/updates"] {
+        assert_eq!(read(&app, path, &eve).await.status, StatusCode::FORBIDDEN);
+    }
+
+    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+    app.store.report_server(first, "one", "0.6.0").await.unwrap();
+    app.store.report_server(second, "two", "0.5.0").await.unwrap();
+    app.store.report_server(first, "one", "0.6.0").await.unwrap();
+    let system = read(&app, "/api/v1/system", &admin).await.body;
+    assert_eq!(system["database"], db.kind().label());
+    assert_eq!(system["tables"]["pending"], json!([]));
+    let servers: Vec<_> = system["servers"].as_array().unwrap().iter().map(|s| &s["name"]).collect();
+    assert_eq!(servers, ["one", "two"]);
+
+    let updates = read(&app, "/api/v1/system/updates", &admin).await.body;
+    assert_eq!(updates["available"], json!({ "version": "99.1.0", "url": "https://example.com/99.1.0" }));
+
+    app.store.remove_server(second).await.unwrap();
+    db.execute("UPDATE servers SET seen_at = $1", values![chrono::Utc::now() - chrono::Duration::hours(1)])
+        .await
+        .unwrap();
+    app.store.delete_expired().await.unwrap();
+    assert!(app.store.servers().await.unwrap().is_empty());
 }
 
 /// A new entry; returns its id.

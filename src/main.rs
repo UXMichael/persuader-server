@@ -5,6 +5,7 @@
 
 mod api;
 mod auth;
+mod backup;
 mod config;
 mod db;
 mod error;
@@ -12,8 +13,11 @@ mod profiles;
 mod projects;
 mod secret;
 mod store;
+mod system;
 #[cfg(test)]
 mod tests;
+mod update;
+mod web;
 
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -23,14 +27,11 @@ use axum::{
 use clap::Parser;
 use config::{Command, Options};
 use db::{Db, migrate};
-use std::{sync::Arc, time::Duration};
+use std::{io::IsTerminal, sync::Arc, time::Duration};
 use store::Store;
-use tower_http::{
-    services::{ServeDir, ServeFile},
-    set_header::SetResponseHeaderLayer,
-    trace::TraceLayer,
-};
+use tower_http::{set_header::SetResponseHeaderLayer, trace::TraceLayer};
 use tracing_subscriber::EnvFilter;
+use uuid::Uuid;
 
 const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; \
                    object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -56,17 +57,25 @@ async fn main() -> Result<()> {
         Err(error) if !error.not_found() => return Err(error).context("could not read the .env file"),
         _ => {}
     }
-    // The driver for SQL Server reports every step of every statement as information.
-    let filter = || EnvFilter::new("info,mssql_tds=warn,mssql_rs=warn");
+    // The driver for SQL Server reports every step of every statement, and errors that the server handles or reports itself.
+    let filter = || EnvFilter::new("info,mssql_tds=off,mssql_rs=warn");
     tracing_subscriber::fmt()
+        // The commands answer on the standard output.
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| filter()))
         .init();
 
     let options = Options::parse();
     let listen = options.listen;
+    if let Some(Command::Update(update)) = &options.command
+        && update.check
+    {
+        return update::check(&options.update_url).await;
+    }
     let db = Db::connect(&options.database_url).await.context("could not connect to the database")?;
-    if let Some(Command::Migrate { check }) = options.command {
-        return update_tables(&db, check).await;
+    if let Some(command) = options.command.clone() {
+        return run(command, &db, &options).await;
     }
     if options.auto_migrate {
         migrate::run(&db).await.context("could not update the database")?;
@@ -82,21 +91,21 @@ async fn main() -> Result<()> {
         );
     }
     let store = Store::new(db);
+    let id = Uuid::new_v4();
     let app = App::new(store.clone(), options)?;
     app.auth.log_state(&app.options.public_url);
-    if !app.options.web_dir.join("index.html").is_file() {
-        tracing::warn!(
-            "no web interface in {}: build it with `pnpm --dir web build`",
-            app.options.web_dir.display()
-        );
-    }
+    web::check(app.options.web_dir.as_deref());
 
+    let name = app.options.name.clone().or_else(|| hostname::get().ok()?.into_string().ok());
+    let name = name.unwrap_or_else(|| listen.to_string());
+    let reports = tokio::spawn(system::report(store.clone(), id, name));
     // Every server cleans up; the others then find nothing.
+    let cleaner = store.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(600));
         loop {
             interval.tick().await;
-            if let Err(error) = store.delete_expired().await {
+            if let Err(error) = cleaner.delete_expired().await {
                 tracing::warn!("could not delete expired sessions: {error:#}");
             }
         }
@@ -107,11 +116,36 @@ async fn main() -> Result<()> {
         .with_context(|| format!("could not listen on {listen}"))?;
     tracing::info!("listening on http://{listen}, public address {}", app.options.public_url);
     axum::serve(listener, router(app)).with_graceful_shutdown(shutdown()).await?;
+    reports.abort();
+    if let Err(error) = store.remove_server(id).await {
+        tracing::warn!("could not sign off this server: {error:#}");
+    }
     Ok(())
 }
 
-async fn update_tables(db: &Db, check: bool) -> Result<()> {
+async fn run(command: Command, db: &Db, options: &Options) -> Result<()> {
+    match command {
+        Command::Migrate { check, json } => update_tables(db, check, json).await,
+        Command::Backup { file } => {
+            let rows = backup::write(db, &file).await?;
+            println!("saved {rows} rows to {}", file.display());
+            Ok(())
+        }
+        Command::Restore { file } => {
+            let rows = backup::restore(db, &file).await?;
+            println!("restored {rows} rows from {}", file.display());
+            Ok(())
+        }
+        Command::Update(update) => update::run(db, options, &update).await,
+    }
+}
+
+async fn update_tables(db: &Db, check: bool, json: bool) -> Result<()> {
     let before = migrate::status(db).await?;
+    if json {
+        println!("{}", serde_json::to_string(&before)?);
+        return Ok(());
+    }
     println!("{}, tables at version {}", db.kind().label(), before.current());
     if before.pending.is_empty() {
         println!("up to date");
@@ -125,9 +159,6 @@ async fn update_tables(db: &Db, check: bool) -> Result<()> {
 }
 
 fn router(app: App) -> Router {
-    let web = ServeDir::new(&app.options.web_dir)
-        // The pages of the interface have addresses of their own.
-        .fallback(ServeFile::new(app.options.web_dir.join("index.html")));
     let header = |name, value| SetResponseHeaderLayer::overriding(name, HeaderValue::from_static(value));
     let dynamic = api::router()
         .merge(projects::router())
@@ -135,7 +166,7 @@ fn router(app: App) -> Router {
         .layer(header(header::CACHE_CONTROL, "no-store"));
     Router::new()
         .merge(dynamic)
-        .fallback_service(web)
+        .merge(web::serve(app.options.web_dir.as_deref()))
         .layer(header(header::CONTENT_SECURITY_POLICY, CSP))
         .layer(header(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
         .layer(header(header::REFERRER_POLICY, "no-referrer"))

@@ -8,6 +8,7 @@
 use super::{Db, Kind, Result, Row, Value};
 use crate::values;
 use anyhow::{Context, ensure};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 pub struct Migration {
@@ -20,6 +21,7 @@ pub struct Migration {
 pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 1, name: "initial", sql: include_str!("../../migrations/0001_initial.sql") },
     Migration { version: 3, name: "projects", sql: include_str!("../../migrations/0003_projects.sql") },
+    Migration { version: 5, name: "servers", sql: include_str!("../../migrations/0005_servers.sql") },
 ];
 
 /// The version of the tables that this program works with.
@@ -43,14 +45,19 @@ impl Migration {
 
     /// Of the statements, so that a comment may still be corrected.
     fn checksum(&self) -> String {
+        self.checksum_of(usize::MAX)
+    }
+
+    /// Of the first `count` statements.
+    fn checksum_of(&self, count: usize) -> String {
         let mut hash = Sha256::new();
-        self.statements().for_each(|statement| hash.update(statement + ";"));
+        self.statements().take(count).for_each(|statement| hash.update(statement + ";"));
         hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
     }
 }
 
 /// How the tables of the database compare to this program.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Status {
     /// The migrations that are complete, also those that only a newer program knows.
     pub applied: Vec<i64>,
@@ -107,6 +114,11 @@ pub async fn status(db: &Db) -> anyhow::Result<Status> {
 /// Brings the tables up to date. Servers may do this at the same time. A database that is newer than the program is
 /// left alone: the version before an update has to work with the new tables.
 pub async fn run(db: &Db) -> anyhow::Result<()> {
+    run_some(db, |_| true).await
+}
+
+/// Applies only the migrations that `wanted` names by their version, for data of an older program.
+pub async fn run_some(db: &Db, wanted: impl Fn(i64) -> bool) -> anyhow::Result<()> {
     create_own_tables(db).await?;
     // The transaction holds the lock on this row while other connections change the tables.
     let mut lock = db.begin().await?;
@@ -114,12 +126,16 @@ pub async fn run(db: &Db) -> anyhow::Result<()> {
 
     adopt(db).await?;
     let applied = applied(db).await?;
-    for migration in MIGRATIONS {
+    for migration in MIGRATIONS.iter().filter(|migration| wanted(migration.version)) {
         let known = applied.iter().find(|row| row.version == migration.version);
         if let Some(known) = known {
+            let same = known.checksum == migration.checksum()
+                || (!known.finished
+                    && known.checksum == migration.checksum_of(usize::try_from(known.statements)?));
             ensure!(
-                known.checksum == migration.checksum(),
-                "the database was set up with another version of the migration {} {}",
+                same,
+                "another version of persuader-server has {} the migration {} {}, which differs from this one",
+                if known.finished { "applied" } else { "begun" },
                 migration.version,
                 migration.name
             );
@@ -155,18 +171,18 @@ async fn create_own_tables(db: &Db) -> anyhow::Result<()> {
 }
 
 async fn apply(db: &Db, migration: &Migration, done: i64) -> anyhow::Result<()> {
-    const COUNT: &str = "UPDATE schema_migrations SET statements = $2 WHERE version = $1";
-    const FINISH: &str = "UPDATE schema_migrations SET finished_at = {now} WHERE version = $1";
+    const COUNT: &str = "UPDATE schema_migrations SET statements = $2, checksum = $3 WHERE version = $1";
+    const FINISH: &str = "UPDATE schema_migrations SET finished_at = {now}, checksum = $2 WHERE version = $1";
     const START: &str = "INSERT INTO schema_migrations (version, name, checksum, statements, started_at)
                          VALUES ($1, $2, $3, 0, {now})";
-    let start = values![migration.version, migration.name, migration.checksum()];
+    let start = values![migration.version, migration.name, migration.checksum_of(0)];
     if matches!(db.kind(), Kind::Postgres | Kind::Mssql) {
         let mut transaction = db.begin().await?;
         transaction.execute(START, start).await?;
         for statement in migration.statements() {
             transaction.execute(&statement, vec![]).await?;
         }
-        transaction.execute(FINISH, values![migration.version]).await?;
+        transaction.execute(FINISH, values![migration.version, migration.checksum()]).await?;
         transaction.commit().await?;
         return Ok(());
     }
@@ -178,9 +194,11 @@ async fn apply(db: &Db, migration: &Migration, done: i64) -> anyhow::Result<()> 
     }
     for (index, statement) in (1i64..).zip(migration.statements()).skip(usize::try_from(done)?) {
         db.execute(&statement, vec![]).await.with_context(|| format!("in statement {index}"))?;
-        db.execute(COUNT, values![migration.version, index]).await?;
+        // Only what is finished has to stay as it is: a corrected release may change the statement that failed.
+        let checksum = migration.checksum_of(usize::try_from(index)?);
+        db.execute(COUNT, values![migration.version, index, checksum]).await?;
     }
-    db.execute(FINISH, values![migration.version]).await?;
+    db.execute(FINISH, values![migration.version, migration.checksum()]).await?;
     Ok(())
 }
 
@@ -208,6 +226,47 @@ async fn former(db: &Db) -> Result<Vec<&'static Migration>> {
     Ok(MIGRATIONS.iter().filter(|migration| versions.contains(&migration.version)).collect())
 }
 
+/// A table as the migrations describe it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Table {
+    pub name: String,
+    /// The columns with the word for their type, see [`super::Kind::word`].
+    pub columns: Vec<(String, String)>,
+    /// The column that names another row of the same table by its `id`, as in a tree.
+    pub parent: Option<String>,
+}
+
+/// The tables after the migrations that `wanted` names, in an order in which every table comes after those it
+/// refers to.
+pub fn tables(wanted: impl Fn(i64) -> bool) -> Vec<Table> {
+    let mut tables: Vec<Table> = Vec::new();
+    for statement in
+        MIGRATIONS.iter().filter(|migration| wanted(migration.version)).flat_map(Migration::statements)
+    {
+        let words: Vec<_> = statement.split_whitespace().collect();
+        if let ["CREATE", "TABLE", name, ..] = words[..] {
+            let columns = statement.lines().skip(1).filter_map(column).collect();
+            let reference = format!(" REFERENCES {name} (id)");
+            let parent = statement.lines().find(|line| line.contains(&reference)).and_then(column);
+            let parent = parent.map(|(column, _)| column);
+            tables.push(Table { name: name.to_owned(), columns, parent });
+        } else if let ["ALTER", "TABLE", name, "ADD", ..] = words[..]
+            && let Some(table) = tables.iter_mut().find(|table| table.name == name)
+        {
+            table.columns.extend(statement.split_once(" ADD ").and_then(|(_, column_)| column(column_)));
+        }
+    }
+    tables
+}
+
+/// `name {type} ...`
+fn column(line: &str) -> Option<(String, String)> {
+    let mut words = line.split_whitespace();
+    let name = words.next()?;
+    let kind = words.next()?.strip_prefix('{')?.split_once('}')?.0;
+    Some((name.to_owned(), kind.to_owned()))
+}
+
 /// Leaves the first migration after some of its statements, as a server that loses its power.
 #[cfg(test)]
 pub async fn stop_after(db: &Db, statements: usize) -> anyhow::Result<()> {
@@ -216,7 +275,7 @@ pub async fn stop_after(db: &Db, statements: usize) -> anyhow::Result<()> {
     db.execute(
         "INSERT INTO schema_migrations (version, name, checksum, statements, started_at)
          VALUES ($1, $2, $3, $4, {now})",
-        values![first.version, first.name, first.checksum(), i64::try_from(statements)?],
+        values![first.version, first.name, first.checksum_of(statements), i64::try_from(statements)?],
     )
     .await?;
     for statement in first.statements().take(statements) {
