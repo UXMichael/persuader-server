@@ -49,7 +49,7 @@ pub async fn search(server: &Server, topics: &[String], query: &str, limit: usiz
     Ok(read::<Found>(answer)?.passages)
 }
 
-fn read<T: DeserializeOwned>(answer: Answer) -> Result<T> {
+pub(crate) fn read<T: DeserializeOwned>(answer: Answer) -> Result<T> {
     if !(200..300).contains(&answer.status) {
         let issue = answer.body["issues"][0]["message"].as_str();
         match issue.or(answer.body["message"].as_str()) {

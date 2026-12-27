@@ -13,6 +13,7 @@
     "projects": "Projekte",
     "teams": "Teams",
     "knowledge": "Wissen",
+    "extensions": "Erweiterungen",
     "users": "Nutzer",
     "providers": "Anmeldung",
     "system": "System",
@@ -272,5 +273,53 @@
       "actions": "Aktionen",
       "remove": "Entfernen"
     }
+  },
+  "extensions": {
+    "title": "Erweiterungen",
+    "subtitle": "Pakete aus MCP-Servern, Skills, Befehlen, Agentenprofilen, Prompts und Hooks für die persuader-Werkzeuge. Ein Werkzeug fragt seinen Nutzer, bevor etwas darin wirkt.",
+    "add": "Erweiterung hochladen",
+    "none": "Es gibt noch keine Erweiterungen",
+    "noneAdmin": "Wähle einen Ordner mit einer extension.json. Nur Administratoren sehen die Erweiterung, bis du festlegst, wer sie bekommt.",
+    "noneUser": "Ein Administrator kann dir welche anbieten.",
+    "tooLarge": "Der Ordner ist größer als 20 MB",
+    "everyone": "Alle Nutzer",
+    "teams_one": "{{count}} Team",
+    "teams_other": "{{count}} Teams",
+    "nobody": "Nur Administratoren",
+    "replace": "Neue Version",
+    "replaceNamed": "Neue Version von {{name}}",
+    "delete": "Löschen",
+    "deleteNamed": "{{name}} löschen",
+    "deleteQuestion": "Erweiterung „{{name}}“ löschen?",
+    "deleteNote": "Wer sie installiert hat, behält sie, bekommt aber keine neuen Versionen mehr.",
+    "audience": {
+      "title": "Wer sie bekommt",
+      "teams": "Ausgewählte Teams",
+      "legend": "Teams",
+      "noTeams": "Es gibt noch keine Teams."
+    },
+    "contents": {
+      "title": "Inhalt",
+      "needs": "Benötigt",
+      "servers": "Startet Programme oder sendet Daten an diese Adressen",
+      "beforeTool": "Führt vor Werkzeugaufrufen Programme aus, die sie ändern oder stoppen können",
+      "afterTool": "Führt nach Werkzeugaufrufen Programme aus, die die Ergebnisse lesen und sie ändern oder zurückhalten können",
+      "commands": "Befehle",
+      "skills": "Skills",
+      "profiles": "Agentenprofile",
+      "prompts": "Ersetzt diese Prompts von persuader",
+      "unknown": "Von der persuader-Version dieses Servers nicht unterstützt",
+      "files": "Dateien"
+    }
+  },
+  "editor": {
+    "edit": "„{{name}}“ bearbeiten",
+    "subtitle": "Die Einstellungen sind ein Teil von persuaders Config-Datei.",
+    "name": "Name",
+    "description": "Beschreibung",
+    "config": "Einstellungen (JSON)",
+    "configHint": "Geprüft gegen das Config-Schema von persuader. Keine API-Keys oder andere Geheimnisse: Nenne stattdessen Umgebungsvariablen.",
+    "noJson": "Das ist kein gültiges JSON: {{reason}}",
+    "save": "Speichern"
   }
 }

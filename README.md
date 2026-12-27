@@ -11,6 +11,7 @@ servers. Administrators manage the users and their profiles.
 - **Teams and Kanban boards**, any number for each project, see [below](#projects-teams-and-boards)
 - **Desktop app** for Windows, macOS (Apple Silicon) and Linux with the same interface
 - **Sign-in** with GitHub, GitLab, Google and Keycloak
+- **Extensions** (MCP servers, skills, commands, agent profiles, prompts, hooks) for all users or chosen teams
 - **Knowledge** in topics such as "Tax rules in Europe" that are searched separately (RAG)
 - **Databases**: PostgreSQL, MariaDB, SQL Server and Oracle
 - **Several servers** with the same database act as one
@@ -91,6 +92,21 @@ For testing, `http://localhost:8420` works as public URL with all three.
 Whoever signs in for the first time waits for an administrator. Administrators from the start are the email addresses
 in `PERSUADER_SERVER_ADMINS`, if the provider has confirmed them. GitLab passes on an address only when it is public
 in the GitLab profile. One user can connect several providers on the page "Account".
+
+## Extensions
+
+On the page "Extensions" administrators upload the folder of an [extension](https://github.com/UXMichael/persuader#extensions)
+of persuader, with its `extension.json`, up to 20 MB. At first only administrators see it; they then choose who gets it,
+all users or the members of chosen teams. "New version" replaces the files, older ones are not kept. `.git` is left out.
+
+The server reads the files to show what an extension contains and never runs any of them. A tool asks its user before
+anything in an extension works, also after an update. The persuader tools cannot install from a server yet; in Rust,
+`persuader_client::extensions` lists what is offered and loads the files:
+
+| Request | Answer |
+|---|---|
+| `GET /api/v1/extensions` | what the user may get, with contents and fingerprint |
+| `GET /api/v1/extensions/<name>/files` | the files in Base64 |
 
 ## Knowledge
 

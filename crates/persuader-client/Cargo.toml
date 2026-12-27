@@ -1,6 +1,6 @@
 [package]
 name = "persuader-client"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Signs a persuader tool in to a persuader-server and sends its requests"
 license = "Apache-2.0"
@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+persuader-package = { path = "../persuader-package" }
 base64 = "0.22"
 httpdate = "1"
 keyring = "4.2"

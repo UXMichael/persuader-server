@@ -3,6 +3,7 @@
 //!
 //! Loading and saving `Servers` may wait for the user, whom the keychain asks for permission.
 
+pub mod extensions;
 mod key;
 mod keychain;
 pub mod knowledge;

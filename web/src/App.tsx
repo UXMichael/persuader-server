@@ -20,6 +20,7 @@ import { asFailure, navigate, useAddress, useFailureText } from "./hooks";
 import { LANGUAGES, setLanguage, useLanguage, useTexts, type Language } from "./i18n";
 import { AccountPage } from "./pages/AccountPage";
 import { ConnectPage } from "./pages/ConnectPage";
+import { ExtensionsPage } from "./pages/ExtensionsPage";
 import { KnowledgePage } from "./pages/KnowledgePage";
 import { LoginPage } from "./pages/LoginPage";
 import { ProfilesPage } from "./pages/ProfilesPage";
@@ -180,6 +181,7 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
     { value: "projects", label: t("nav.projects") },
     { value: "teams", label: t("nav.teams") },
     { value: "knowledge", label: t("nav.knowledge") },
+    { value: "extensions", label: t("nav.extensions") },
     ...(isAdmin
       ? [
           { value: "users", label: t("nav.users") },
@@ -204,6 +206,7 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
     if (area === "knowledge") {
       return id ? <TopicPage key={id} topicKey={id} isAdmin={isAdmin} /> : <KnowledgePage isAdmin={isAdmin} />;
     }
+    if (area === "extensions") return <ExtensionsPage isAdmin={isAdmin} />;
     if (area === "providers" && isAdmin) return <ProvidersPage />;
     if (area === "system" && isAdmin) return <SystemPage />;
     if (area === "users" && isAdmin) {

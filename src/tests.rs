@@ -945,6 +945,102 @@ async fn items_created_at_the_same_time_get_their_own_numbers() {
     assert_eq!(numbers, (1..=8).collect::<Vec<_>>());
 }
 
+const EXTENSIONS: &str = "/api/v1/extensions";
+
+/// The files of an extension `kit` with one command.
+fn kit(version: &str, command: &str) -> Value {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let manifest =
+        json!({ "name": "kit", "version": version, "mcp_servers": { "db": { "command": "node" } } });
+    let file = |path: &str, text: &str| json!({ "path": path, "content": STANDARD.encode(text) });
+    json!([file("extension.json", &manifest.to_string()), file(&format!("commands/{command}.md"), "Go.")])
+}
+
+#[tokio::test]
+async fn extensions_reach_those_they_are_offered_to_as_they_were_uploaded() {
+    let db = ready().await;
+    let app = app(&db, &[]);
+    let (_, admin) = user(&app, "admin", Role::Admin).await;
+    let (anna_id, anna) = user(&app, "anna", Role::User).await;
+    let names = async |credential: &str| {
+        let list = read(&app, EXTENSIONS, credential).await.body;
+        list.as_array().unwrap().iter().map(|it| it["name"].clone()).collect::<Vec<_>>()
+    };
+
+    let new = json!({ "files": kit("1.0.0", "go") });
+    let refused = send(&app, Method::POST, EXTENSIONS, &anna, new.clone()).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    let made = send(&app, Method::POST, EXTENSIONS, &admin, new.clone()).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    assert_eq!(made.body["contents"]["commands"], json!(["go"]));
+    assert_eq!(made.body["contents"]["mcp_servers"]["db"]["command"], "node");
+    assert!(made.body["contents"].get("dir").is_none());
+    let taken = send(&app, Method::POST, EXTENSIONS, &admin, new).await;
+    assert_eq!((taken.status, &taken.body["error"]), (StatusCode::CONFLICT, &json!("name_taken")));
+
+    // Nobody else sees it before it is offered, also not by its address.
+    let (one, files) = (format!("{EXTENSIONS}/kit"), format!("{EXTENSIONS}/kit/files"));
+    assert_eq!((names(&anna).await.len(), names(&admin).await), (0, vec![json!("kit")]));
+    assert_eq!(read(&app, &files, &anna).await.status, StatusCode::NOT_FOUND);
+    let team =
+        send(&app, Method::POST, "/api/v1/teams", &admin, json!({ "name": "A", "description": "" })).await;
+    let team = team.body["id"].as_str().unwrap().to_owned();
+    let offer = |version: i64, everyone: bool, teams: Value| json!({ "version": version, "everyone": everyone, "teams": teams });
+    let unknown = send(&app, Method::PUT, &one, &admin, offer(1, false, json!([Uuid::new_v4()]))).await;
+    assert_eq!(unknown.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let offered = send(&app, Method::PUT, &one, &admin, offer(1, false, json!([team]))).await;
+    assert_eq!((offered.status, &offered.body["teams"]), (StatusCode::OK, &json!([team])));
+    assert_eq!(names(&anna).await.len(), 0);
+    let member = format!("/api/v1/teams/{team}/members/{anna_id}");
+    let joined = send(&app, Method::PUT, &member, &admin, json!({ "role": "member" })).await;
+    assert!(joined.status.is_success());
+    assert_eq!(names(&anna).await, [json!("kit")]);
+    assert_eq!(read(&app, EXTENSIONS, &anna).await.body[0]["teams"], json!([]));
+
+    // What arrives has the fingerprint that the tools compute.
+    let sent = read(&app, &files, &anna).await.body;
+    let arrived: Vec<persuader_package::File> = serde_json::from_value(sent["files"].clone()).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    persuader_package::write(&arrived, &temp.path().join("kit")).unwrap();
+    let scope = persuader_extensions::Scope::User;
+    let installed = persuader_extensions::Extensions::read(&[(temp.path().to_owned(), scope)], None);
+    assert_eq!(json!(installed.find("kit").unwrap().fingerprint), sent["fingerprint"]);
+
+    // A new version replaces the files; whoever gets it stays.
+    let next = |version: i64| json!({ "version": version, "files": kit("1.1.0", "stay") });
+    let outdated = send(&app, Method::PUT, &files, &admin, next(1)).await;
+    assert_eq!((outdated.status, &outdated.body["error"]), (StatusCode::CONFLICT, &json!("outdated")));
+    let replaced = send(&app, Method::PUT, &files, &admin, next(2)).await;
+    assert_eq!((replaced.status, &replaced.body["contents"]["version"]), (StatusCode::OK, &json!("1.1.0")));
+    assert_ne!(read(&app, &files, &anna).await.body["fingerprint"], sent["fingerprint"]);
+    let everyone = send(&app, Method::PUT, &one, &admin, offer(3, true, json!([]))).await;
+    assert_eq!(everyone.status, StatusCode::OK);
+    let (_, ben) = user(&app, "ben", Role::User).await;
+    assert_eq!(names(&ben).await, [json!("kit")]);
+
+    assert_eq!(send(&app, Method::DELETE, &one, &ben, Value::Null).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(send(&app, Method::DELETE, &one, &admin, Value::Null).await.status, StatusCode::NO_CONTENT);
+    assert!(names(&admin).await.is_empty());
+}
+
+#[tokio::test]
+async fn files_that_are_no_extension_are_refused_with_the_reason() {
+    let db = ready().await;
+    let app = app(&db, &[]);
+    let (_, admin) = user(&app, "admin", Role::Admin).await;
+    let cases = [
+        (json!([]), "extension.json"),
+        (json!([{ "path": "extension.json", "content": "e30=" }]), "name"),
+        (json!([{ "path": "../extension.json", "content": "e30=" }]), "leads elsewhere"),
+    ];
+    for (files, reason) in cases {
+        let answer = send(&app, Method::POST, EXTENSIONS, &admin, json!({ "files": files })).await;
+        assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY, "{files}");
+        let message = answer.body["issues"][0]["message"].as_str().unwrap();
+        assert!(message.contains(reason) && !message.contains("/tmp"), "{message}");
+    }
+}
+
 /// The word of a status or phase of a unit.
 async fn at(app: &App, unit: &str, credential: &str) -> (String, String) {
     let unit = read(app, &format!("/api/v1/units/{unit}"), credential).await.body;

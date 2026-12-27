@@ -22,6 +22,7 @@ src/                  the server (axum)
                       proof.rs (device keys: checks the signature of a request, DPoP)
   api.rs              JSON interface below /api/v1
   profiles.rs         checks a profile against the config schema of persuader
+  extensions.rs       extensions that are offered to the tools; read by core/crates/persuader-extensions, never run
   knowledge/          topics with documents and their search: mod.rs (search, computing vectors), api.rs, text.rs (documents
                       to passages), words.rs (keywords, BM25), embeddings.rs (embedding model), index.rs (LanceDB)
   projects.rs         teams, projects, boards and work items: who may see and change what (`Rights`)
@@ -36,12 +37,15 @@ src/                  the server (axum)
 crates/persuader-client/
                       for every persuader tool: sign-in through the browser, `servers.json` with the servers, their tokens
                       in the keychain, device keys, requests
+crates/persuader-package/
+                      files of an extension on the way between server and tools; both check the paths with it
 desktop/              Tauri app: web/ in a window; its Rust side holds the token and sends the requests
 web/                  React interface for browser and desktop app; api.ts has all calls, locales/ its texts (DE, EN).
                       Portfolios, projects, teams and boards are pages of workbench/packages/projects
 docker/keycloak/      test realm, imported by compose.yaml
 docker/caddy/         HTTPS and a public address for tests, used by compose.public.yaml
-core/                 submodule persuader: config schema, crates/persuader-config and persuader-knowledge (LanceDB)
+core/                 submodule persuader: config schema, crates/persuader-config, persuader-extensions and
+                      persuader-knowledge (LanceDB)
 workbench/            submodule persuader-workbench: the component library packages/glut and the pages packages/projects
 ```
 
@@ -64,6 +68,7 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   are new files in `migrations/`; the previous version must be able to work with it while servers are updated.
 - The LanceDB files of a server are only a copy of the table `embeddings`. What a search finds is read from the shared
   database, so rights and deletions count at once. `Store::topics` alone decides who may read a topic.
+- `Store::extensions` alone decides who may get an extension.
 - SQL has to work with every database: read the top of `src/db/mod.rs`, and run the tests with all four when you
   change SQL or migrations. SQL Server allows only one path of `ON DELETE CASCADE` from one table to another.
 - `backup.rs` reads tables and columns from the migrations: write each column as `name {type} ...` on a line of its

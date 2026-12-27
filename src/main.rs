@@ -9,6 +9,7 @@ mod backup;
 mod config;
 mod db;
 mod error;
+mod extensions;
 mod knowledge;
 mod pm2;
 mod profiles;
@@ -177,6 +178,7 @@ fn router(app: App) -> Router {
         .merge(projects::router())
         .merge(units::router())
         .merge(knowledge::router())
+        .merge(extensions::router())
         .merge(auth::router())
         .layer(header(header::CACHE_CONTROL, "no-store"));
     // From now on browsers come with HTTPS only, also when somebody types http://.
