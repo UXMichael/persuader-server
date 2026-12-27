@@ -413,7 +413,26 @@ impl Store {
         kind: SessionKind,
         name: &str,
     ) -> Result<(String, DateTime<Utc>)> {
-        let token = random()?;
+        self.store_session(user, kind, name, random()?).await
+    }
+
+    /// The same for a tool whose token is bound to a device key, see `auth/proof.rs`.
+    pub async fn create_bound_session(
+        &self,
+        user: Uuid,
+        name: &str,
+        key: &str,
+    ) -> Result<(String, DateTime<Utc>)> {
+        self.store_session(user, SessionKind::Device, name, format!("{}.{key}", random()?)).await
+    }
+
+    async fn store_session(
+        &self,
+        user: Uuid,
+        kind: SessionKind,
+        name: &str,
+        token: String,
+    ) -> Result<(String, DateTime<Utc>)> {
         let lifetime = match kind {
             SessionKind::Web => WEB_SESSION,
             SessionKind::Device => DEVICE_SESSION,

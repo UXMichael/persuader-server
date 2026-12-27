@@ -60,7 +60,7 @@ mod tests {
         assert!(download.write(&temp.path().join("kit")).is_err());
         assert!(!temp.path().join("x").exists());
 
-        let server = Server { url: "http://localhost:1".parse().unwrap(), token: None };
+        let server = Server::new("http://localhost:1".parse().unwrap(), None, None);
         assert!(super::download(&server, "../me").await.unwrap_err().to_string().contains("no name"));
     }
 }

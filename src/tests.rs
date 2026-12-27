@@ -16,9 +16,11 @@ use axum::{
     http::{HeaderMap, Method, Request, StatusCode, header},
     routing::{get, post},
 };
+use persuader_client::DeviceKey;
 use serde_json::{Value, json};
 
 use tower::ServiceExt;
+use url::Url;
 use uuid::Uuid;
 
 fn app(db: &Db, arguments: &[&str]) -> App {
@@ -234,6 +236,112 @@ async fn a_tool_exchanges_a_code_for_a_token_on_another_server() {
     // The token of a tool is no cookie of a browser.
     let cookie = bearer.replace("Bearer ", "persuader_session=");
     assert_eq!(read(&first, "/api/v1/me", &cookie).await.status, StatusCode::UNAUTHORIZED);
+}
+
+/// The server at an address of its own, as persuader-client reaches it.
+async fn served(db: &Db, arguments: &[&str]) -> (App, Url) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = app(db, &[&["--public-url", &url], arguments].concat());
+    let router = router(app.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (app, Url::parse(&url).unwrap())
+}
+
+/// Signs persuader-client in; the user confirms at once.
+async fn connect(app: &App, url: &Url, cookie: &str) -> persuader_client::Server {
+    persuader_client::login(url, "Workbench", |page| {
+        let value = |name: &str| page.query_pairs().find(|(key, _)| key == name).unwrap().1.into_owned();
+        let grant = json!({ "name": value("name"), "challenge": value("challenge") });
+        let (port, state, app, cookie) = (value("port"), value("state"), app.clone(), cookie.to_owned());
+        tokio::spawn(async move {
+            let answer = send(&app, Method::POST, "/api/v1/device/grants", &cookie, grant).await;
+            let code = answer.body["code"].as_str().unwrap().to_owned();
+            reqwest::get(format!("http://127.0.0.1:{port}/callback?code={code}&state={state}")).await.unwrap()
+        });
+        Ok(())
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn device_keys_are_off_until_somebody_turns_them_on() {
+    let db = ready().await;
+    let (app, url) = served(&db, &[]).await;
+    let (_, ann) = user(&app, "ann", Role::User).await;
+    let tool = connect(&app, &url, &ann).await;
+    assert!(tool.key.is_none());
+    let status =
+        async |server| persuader_client::request(server, "GET", "/api/v1/me", None).await.unwrap().status;
+    assert_eq!(status(&tool).await, 200);
+
+    // Afterwards the tool has to sign in again, a browser goes on.
+    let (strict, strict_url) = served(&db, &["--device-keys", "true"]).await;
+    let bearer = format!("Bearer {}", tool.token.clone().unwrap());
+    assert_eq!(read(&strict, "/api/v1/me", &bearer).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(read(&strict, "/api/v1/me", &ann).await.status, StatusCode::OK);
+    assert_eq!(status(&connect(&strict, &strict_url, &ann).await).await, 200);
+
+    // A tool that knows nothing of keys gets no token.
+    let verifier = "v".repeat(43);
+    let grant = json!({ "name": "old", "challenge": challenge(&verifier) });
+    let code = send(&strict, Method::POST, "/api/v1/device/grants", &ann, grant).await.body["code"].clone();
+    let exchange = json!({ "code": code, "verifier": verifier });
+    let refused = send(&strict, Method::POST, "/api/v1/device/token", "", exchange).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_stolen_token_is_worth_nothing_without_the_device_key() {
+    let db = ready().await;
+    let (app, url) = served(&db, &["--device-keys", "true"]).await;
+    let (_, ann) = user(&app, "ann", Role::User).await;
+    let tool = connect(&app, &url, &ann).await;
+    let (token, key) = (tool.token.clone().unwrap(), tool.key.clone().unwrap());
+    let request = async |app: &App, scheme: &str, token: &str, proof: Option<String>| {
+        let mut request = Request::builder()
+            .uri("/api/v1/me?x=1")
+            .header(header::AUTHORIZATION, format!("{scheme} {token}"));
+        if let Some(proof) = proof {
+            request = request.header("dpop", proof);
+        }
+        call(app, request.body(Body::empty()).unwrap()).await
+    };
+    let now = chrono::Utc::now().timestamp();
+    let (me, other) = (url.join("/api/v1/me").unwrap(), url.join("/api/v1/users").unwrap());
+    let proof = |key: &DeviceKey, address, time| Some(key.proof("GET", address, Some(&token), time).unwrap());
+    assert_eq!(request(&app, "DPoP", &token, proof(&key, &me, now)).await.status, StatusCode::OK);
+
+    let thief = DeviceKey::new().unwrap();
+    let unbound = token.split('.').next().unwrap();
+    for (scheme, token, proof) in [
+        ("Bearer", token.as_str(), None),
+        ("DPoP", &token, None),
+        ("DPoP", &token, proof(&thief, &me, now)),
+        ("DPoP", &token, proof(&key, &other, now)),
+        ("DPoP", &token, Some(key.proof("GET", &me, None, now).unwrap())),
+        ("Bearer", unbound, None),
+    ] {
+        let status = request(&app, scheme, token, proof).await.status;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{scheme} {token}");
+    }
+    let expired = request(&app, "DPoP", &token, proof(&key, &me, now - 600)).await;
+    assert_eq!(expired.body["error"], "proof_expired");
+    assert!(expired.headers.contains_key(header::DATE));
+
+    // Turning the option off does not unbind it.
+    let (lax, _) = served(&db, &[]).await;
+    assert_eq!(request(&lax, "Bearer", &token, None).await.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn browsers_are_told_to_stay_with_https() {
+    let db = ready().await;
+    let secure = app(&db, &["--public-url", "https://persuader.example.com"]);
+    assert!(read(&secure, "/health", "").await.headers.contains_key(header::STRICT_TRANSPORT_SECURITY));
+    let local = app(&db, &[]);
+    assert!(!read(&local, "/health", "").await.headers.contains_key(header::STRICT_TRANSPORT_SECURITY));
 }
 
 /// Stands in for GitHub: gives a token for the code `good` and an unconfirmed second address.

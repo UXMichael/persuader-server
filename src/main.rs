@@ -27,6 +27,7 @@ use anyhow::{Context, Result, ensure};
 use axum::{
     Router,
     http::{HeaderValue, header},
+    response::Response,
 };
 use clap::Parser;
 use config::{Command, Options};
@@ -101,6 +102,9 @@ async fn main() -> Result<()> {
     let id = Uuid::new_v4();
     let app = App::new(store.clone(), options)?;
     app.auth.log_state(&app.options.public_url);
+    if app.options.refused_by_tools() {
+        tracing::warn!("persuader tools do not connect to {}: they need https", app.options.public_url);
+    }
     web::check(app.options.web_dir.as_deref());
 
     let name = app.options.name.clone().or_else(|| hostname::get().ok()?.into_string().ok());
@@ -177,9 +181,14 @@ fn router(app: App) -> Router {
         .merge(extensions::router())
         .merge(auth::router())
         .layer(header(header::CACHE_CONTROL, "no-store"));
+    // From now on browsers come with HTTPS only, also when somebody types http://.
+    let transport = app.options.https().then(|| HeaderValue::from_static("max-age=31536000"));
     Router::new()
         .merge(dynamic)
         .merge(web::serve(app.options.web_dir.as_deref()))
+        .layer(SetResponseHeaderLayer::overriding(header::STRICT_TRANSPORT_SECURITY, move |_: &Response| {
+            transport.clone()
+        }))
         .layer(header(header::CONTENT_SECURITY_POLICY, CSP))
         .layer(header(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
         .layer(header(header::REFERRER_POLICY, "no-referrer"))

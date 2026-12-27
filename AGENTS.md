@@ -18,7 +18,8 @@ src/                  the server (axum)
   main.rs             start, router, headers
   config.rs           options: command line, PERSUADER_SERVER_* or .env; client secrets from the environment only
   auth/mod.rs         sign-in at a provider and the way back; oidc.rs (GitLab, Google, Keycloak), github.rs (OAuth 2.0),
-                      session.rs (who sends a request: `Caller`, `Active`, `Admin`), device.rs (sign-in of tools)
+                      session.rs (who sends a request: `Caller`, `Active`, `Admin`), device.rs (sign-in of tools),
+                      proof.rs (device keys: checks the signature of a request, DPoP)
   api.rs              JSON interface below /api/v1
   profiles.rs         checks a profile against the config schema of persuader
   extensions.rs       extensions that are offered to the tools; read by core/crates/persuader-extensions, never run
@@ -34,7 +35,8 @@ src/                  the server (axum)
   store.rs, store/    all SQL, written once for all databases
   tests.rs            whole requests, each test with a database of its own
 crates/persuader-client/
-                      for every persuader tool: sign-in through the browser, `servers.json` with the tokens, requests
+                      for every persuader tool: sign-in through the browser, `servers.json` with the servers, their tokens
+                      in the keychain, device keys, requests
 crates/persuader-package/
                       files of an extension on the way between server and tools; both check the paths with it
 desktop/              Tauri app: web/ in a window; its Rust side holds the token and sends the requests
@@ -86,6 +88,8 @@ cd web && pnpm typecheck && pnpm test && pnpm build
 - `units` has a row for a project or the organisation only once somebody needs it (`lock` in `src/store/units.rs`).
 - Secrets: tokens, codes and states are stored as hashes. Never log them. Profiles hold no API keys. No secret on
   the command line.
+- Tools connect with HTTPS and TLS 1.3 only, without HTTPS only to `localhost`. A token `<random>.<thumbprint>` is
+  bound to a device key: never accept it without a proof, whatever the options say.
 - What `docker/caddy/Caddyfile` passes on is reachable from the internet: never the admin console, Mailpit or the
   database. `compose.public.yaml` has no default passwords.
 - New accounts wait for an administrator, because anybody can have an account at GitHub, GitLab or Google.

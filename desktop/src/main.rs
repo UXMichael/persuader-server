@@ -24,12 +24,13 @@ struct App {
 }
 
 impl App {
-    fn change(&self, change: impl FnOnce(&mut Servers)) -> Result<()> {
+    fn change(&self, change: impl FnOnce(&mut Servers)) -> Result<Servers> {
         let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         let path = servers_file()?;
         let mut servers = Servers::load(&path)?;
         change(&mut servers);
-        servers.save(&path)
+        servers.save(&path)?;
+        Ok(servers)
     }
 }
 
@@ -43,8 +44,10 @@ fn text(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
 
+/// `async`: reading the keychain may wait for the user, and the window must go on meanwhile.
+///
 /// The addresses of the known servers and whether there is a token for them.
-#[tauri::command]
+#[tauri::command(async)]
 fn servers() -> Answered<Vec<(Url, bool)>> {
     let servers = servers_file().and_then(|path| Servers::load(&path)).map_err(text)?;
     Ok(servers.servers.into_iter().map(|server| (server.url, server.token.is_some())).collect())
@@ -61,7 +64,10 @@ async fn connect(handle: tauri::AppHandle, app: State<'_, App>, url: String) -> 
         server = login(&url, "persuader server (Desktop)", open) => server.map_err(text)?,
         _ = app.cancel.notified() => return Err("cancelled".into()),
     };
-    app.change(|servers| servers.set(server)).map_err(text)?;
+    let known = app.change(|servers| servers.set(server)).map_err(text)?;
+    if known.find(&url).is_some_and(|server| !server.in_keychain()) {
+        eprintln!("persuader server: there is no keychain, so the token is in a file that only you can read");
+    }
     Ok(url)
 }
 
@@ -72,13 +78,13 @@ fn cancel_connect(app: State<'_, App>) {
 }
 
 /// Forgets the server and its token.
-#[tauri::command]
+#[tauri::command(async)]
 fn forget_server(app: State<'_, App>, url: Url) -> Answered<()> {
-    app.change(|servers| servers.remove(&url)).map_err(text)
+    app.change(|servers| servers.remove(&url)).map(drop).map_err(text)
 }
 
 /// Opens a page of a known server in the browser, for what needs the sign-in pages of a provider.
-#[tauri::command]
+#[tauri::command(async)]
 fn open_page(handle: tauri::AppHandle, url: Url, page: String) -> Answered<()> {
     let server = known(&url)?;
     let address = server.url.join(&page).map_err(|error| error.to_string())?;
