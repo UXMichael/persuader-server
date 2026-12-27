@@ -128,15 +128,15 @@ test("a profile is saved over the version it was opened with, and mistakes are s
   expect(await screen.findByRole("heading", { name: "My profiles" })).toBeTruthy();
 });
 
-test("a template fills a new profile", async () => {
+test("a new profile starts empty and is saved under its name", async () => {
   fake.routes["POST /api/v1/users/me/profiles"] = () => ({ status: 201, body: PROFILE });
   render(<App />);
   await user.click(await screen.findByRole("button", { name: "New profile" }));
-  await user.click(screen.getByRole("button", { name: "Project planning" }));
+  await user.type(screen.getByLabelText("Name"), "Planning");
   await user.click(screen.getByRole("button", { name: "Save" }));
   await screen.findByRole("heading", { name: "My profiles" });
   const [, sent] = fake.calls.find(([key]) => key.startsWith("POST"))!;
-  expect(sent).toMatchObject({ name: "Project planning", config: { "chat-mode": "ask" } });
+  expect(sent).toEqual({ name: "Planning", description: "", config: {} });
 });
 
 test("an administrator activates a user and cannot change the own account", async () => {

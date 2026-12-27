@@ -125,20 +125,11 @@
   "editor": {
     "edit": "„{{name}}“ bearbeiten",
     "subtitle": "Die Einstellungen sind ein Teil von persuaders Config-Datei.",
-    "template": "Vorlage",
     "name": "Name",
     "description": "Beschreibung",
     "config": "Einstellungen (JSON)",
     "configHint": "Geprüft gegen das Config-Schema von persuader. Keine API-Keys oder andere Geheimnisse: Nenne stattdessen Umgebungsvariablen.",
     "noJson": "Das ist kein gültiges JSON: {{reason}}",
     "save": "Speichern"
-  },
-  "template": {
-    "empty": { "name": "Leer", "description": "" },
-    "planning": { "name": "Projektplanung", "description": "Antwortet und plant, ohne Dateien zu ändern." },
-    "development": {
-      "name": "Softwareentwicklung",
-      "description": "Ändert Dateien und arbeitet über MCP mit GitHub und GitLab."
-    }
   }
 }
