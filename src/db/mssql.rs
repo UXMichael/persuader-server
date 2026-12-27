@@ -6,6 +6,7 @@
 
 use super::{CONNECT_TIMEOUT, CONNECTIONS, Error, Outcome, Result, Row, Value, decoded, flag, options};
 use chrono::{DateTime, NaiveDateTime, Utc};
+use futures_util::TryStreamExt;
 use mssql_rs::{AuthMethod, Client, Config, EncryptionLevel, Pool, PooledConnection, TdsManager, ToSql};
 use mssql_tds::datatypes::column_values::ColumnValues;
 use std::{pin::Pin, sync::Arc};
@@ -83,6 +84,21 @@ async fn run_on(client: &mut Client, sql: String, parameters: Vec<Value>, query:
     Ok(Outcome { rows, ..Outcome::default() })
 }
 
+/// Hands over one row after the other, without holding them all in memory.
+pub fn stream<'a>(client: &'a mut Client, sql: String, each: &'a mut super::Each<'_>) -> Boxed<'a, ()> {
+    Box::pin(async move {
+        let mut rows = client.query_streamed(sql, &[]);
+        let mut columns: Option<Arc<[String]>> = None;
+        while let Some(row) = rows.try_next().await.map_err(error)? {
+            let columns = columns.get_or_insert_with(|| {
+                row.columns().iter().map(|column| column.name().to_lowercase()).collect()
+            });
+            each(Row::new(columns, values(&row)?))?;
+        }
+        Ok(())
+    })
+}
+
 fn parameter(value: Value) -> Box<dyn ToSql + Send + Sync> {
     match value {
         Value::Bool(value) => Box::new(value),
@@ -147,6 +163,10 @@ impl Transaction {
 
     pub async fn run(&mut self, sql: String, parameters: Vec<Value>, query: bool) -> Result<Outcome> {
         run(self.client()?, sql, parameters, query).await
+    }
+
+    pub async fn stream(&mut self, sql: String, each: &mut super::Each<'_>) -> Result<()> {
+        stream(self.client()?, sql, each).await
     }
 
     pub async fn commit(mut self) -> Result<()> {

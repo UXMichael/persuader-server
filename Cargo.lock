@@ -6835,7 +6835,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -6844,6 +6844,7 @@ dependencies = [
  "clap",
  "dotenvy",
  "flate2",
+ "futures-util",
  "hostname",
  "jsonschema",
  "mime_guess",
@@ -6878,7 +6879,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server-desktop"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "persuader-client",

@@ -288,3 +288,35 @@ async fn a_database_of_a_version_before_0_5_is_taken_over() {
     let status = migrate::status(&db).await.unwrap();
     assert_eq!((status.current(), status.pending.len()), (migrate::latest(), 0));
 }
+
+#[tokio::test]
+async fn rows_can_be_read_one_by_one() {
+    let db = empty().await;
+    db.execute("CREATE TABLE files (id {long} PRIMARY KEY, content {bytes})", vec![]).await.unwrap();
+    let content = |id: i64| vec![id as u8; 10_000];
+    for id in 0..25 {
+        db.execute("INSERT INTO files (id, content) VALUES ($1, $2)", values![id, content(id)])
+            .await
+            .unwrap();
+    }
+    let mut transaction = db.begin().await.unwrap();
+    let mut next = 0;
+    let sql = "SELECT id, content FROM files ORDER BY id";
+    let mut each = |row: Row| {
+        assert_eq!(row.get::<i64>("id")?, next);
+        assert_eq!(row.get::<Vec<u8>>("content")?, content(next));
+        next += 1;
+        Ok(())
+    };
+    transaction.stream(sql, &mut each).await.unwrap();
+    assert_eq!(next, 25);
+    transaction.stream("SELECT id FROM files WHERE id > 99", &mut |_| panic!("no rows")).await.unwrap();
+
+    let mut count = 0;
+    let mut each = |_| {
+        count += 1;
+        if count == 3 { Err(Error::new("enough")) } else { Ok(()) }
+    };
+    assert!(transaction.stream(sql, &mut each).await.unwrap_err().to_string().contains("enough"));
+    assert_eq!(count, 3);
+}

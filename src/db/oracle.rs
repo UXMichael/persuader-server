@@ -7,9 +7,12 @@ use super::{CONNECT_TIMEOUT, CONNECTIONS, Error, Outcome, Result, Row, Value, de
 use chrono::{DateTime, Datelike, NaiveDate, Timelike, Utc};
 use oracledb::{Config, Connection, OracleTimestamp, Pool, PoolConfig, ToDbValue};
 use std::sync::Arc;
+use tokio::sync::mpsc;
 use url::Url;
 
 const UNIQUE_VIOLATION: usize = 1;
+/// Rows that [`Transaction::stream`] holds in memory. They can have large files in them.
+const STREAMED_ROWS: u32 = 10;
 
 pub async fn connect(url: &Url) -> Result<Arc<Pool>> {
     let [tls, wallet] = options(url, ["tls", "wallet"])?;
@@ -72,6 +75,21 @@ fn run_on(connection: &Connection, sql: &str, parameters: Vec<Value>, query: boo
     let rows =
         cursor.map(|row| Ok(Row::new(&columns, values(&mut row.map_err(error)?)?))).collect::<Result<_>>()?;
     Ok(Outcome { rows, ..Outcome::default() })
+}
+
+/// Ends early when nobody receives the rows any more.
+fn send_rows(connection: &Connection, sql: &str, rows: &mpsc::Sender<Row>) -> Result<()> {
+    let builder = connection.statement(sql).map_err(error)?.fetch_array_size(STREAMED_ROWS);
+    let statement = builder.build().map_err(error)?;
+    let cursor = statement.query(&[]).map_err(error)?;
+    let columns: Arc<[String]> = cursor.columns().iter().map(|column| column.name().to_lowercase()).collect();
+    for row in cursor {
+        let row = Row::new(&columns, values(&mut row.map_err(error)?)?);
+        if rows.blocking_send(row).is_err() {
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn parameter(value: Value) -> Result<Box<dyn ToDbValue>> {
@@ -160,6 +178,27 @@ impl Transaction {
         .await?;
         self.0 = Some(connection);
         outcome
+    }
+
+    /// Hands over one row after the other, without holding them all in memory.
+    pub async fn stream(&mut self, sql: String, each: &mut super::Each<'_>) -> Result<()> {
+        let connection = self.0.take().ok_or_else(|| Error::new("the transaction has ended"))?;
+        let (sender, mut rows) = mpsc::channel(1);
+        let work = tokio::spawn(blocking(move || {
+            let result = send_rows(&connection, &sql, &sender);
+            Ok((connection, result))
+        }));
+        let mut handled = Ok(());
+        while let Some(row) = rows.recv().await {
+            handled = each(row);
+            if handled.is_err() {
+                break;
+            }
+        }
+        drop(rows);
+        let (connection, sent) = work.await.map_err(Error::new)??;
+        self.0 = Some(connection);
+        handled.and(sent)
     }
 
     pub async fn commit(mut self) -> Result<()> {

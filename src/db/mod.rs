@@ -198,6 +198,9 @@ enum Pool {
     Oracle(Arc<oracledb::Pool>),
 }
 
+/// Receives the rows of [`Transaction::stream`].
+type Each<'a> = dyn FnMut(Row) -> Result<()> + Send + 'a;
+
 /// A transaction, read committed. Dropping it takes everything back.
 pub struct Transaction {
     kind: Kind,
@@ -295,6 +298,17 @@ impl Transaction {
     /// Returns the number of rows that the statement found.
     pub async fn execute(&mut self, sql: &str, parameters: Vec<Value>) -> Result<u64> {
         Ok(self.run(sql, parameters, false).await?.affected)
+    }
+
+    /// Like `query`, for more rows than fit into memory. An error of `each` ends it.
+    pub async fn stream(&mut self, sql: &str, each: &mut Each<'_>) -> Result<()> {
+        let (sql, _) = self.kind.translate(sql, vec![])?;
+        match &mut self.connection {
+            Connection::Postgres(connection) => postgres::stream(connection, sql, each).await,
+            Connection::MariaDb(connection) => mariadb::stream(connection, sql, each).await,
+            Connection::Mssql(connection) => connection.stream(sql, each).await,
+            Connection::Oracle(connection) => connection.stream(sql, each).await,
+        }
     }
 
     async fn run(&mut self, sql: &str, parameters: Vec<Value>, query: bool) -> Result<Outcome> {
