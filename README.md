@@ -132,10 +132,14 @@ As environment variable, in `.env` or on the command line (`--listen`, ...); `ca
 | `PERSUADER_SERVER_LISTEN` | `127.0.0.1:8420` | address and port |
 | `PERSUADER_SERVER_PUBLIC_URL` | `http://localhost:8420` | address in the browser, without a path |
 | `PERSUADER_SERVER_ADMINS` | | email addresses of administrators, separated by commas |
-| `PERSUADER_SERVER_WEB_DIR` | `web/dist` | the built web interface |
+| `PERSUADER_SERVER_WEB_DIR` | | the built web interface; a release has it in the program, otherwise `web/dist` |
 | `PERSUADER_SERVER_DATA_DIR` | `data` | the vector database of this server |
 | `PERSUADER_SERVER_EMBEDDING_URL`, `_MODEL` | | embedding model for the search by meaning |
 | `PERSUADER_SERVER_EMBEDDING_API_KEY` | | its key, if it needs one; only as a variable |
+| `PERSUADER_SERVER_NAME` | name of the computer | name of this server on the page "System" |
+| `PERSUADER_SERVER_BACKUP_DIR` | `backups` | where an update saves the database |
+| `PERSUADER_SERVER_RESTART` | | command that restarts the server after an update |
+| `PERSUADER_SERVER_UPDATE_URL` | releases on GitHub | list of the releases, for a copy in your own network |
 | `PERSUADER_SERVER_GITHUB`, `_GITLAB`, `_GOOGLE` | `true` | offer this provider |
 | `PERSUADER_SERVER_KEYCLOAK` | `false` | offer Keycloak |
 | `..._URL` of a provider | public address | your own GitLab, GitHub Enterprise or Keycloak realm |
@@ -187,6 +191,44 @@ tests run with every database, for example
 `DATABASE_URL=mariadb://root:persuader@localhost:3307/mysql cargo test`; the user must be allowed to create databases.
 For SQL Server use `mssql://sa:Persuader-1@localhost:1434/master?trust-certificate=true`, for Oracle
 `oracle://system:persuader@localhost:1522/FREEPDB1`.
+
+## Install and update
+
+A [release](https://github.com/UXMichael/persuader-server/releases) has one archive for each platform: Linux on x86-64
+and ARM (glibc 2.35 and OpenSSL 3, for example Ubuntu 22.04 or Debian 12), macOS on Apple Silicon and Windows. It
+contains the program with the web interface. Put it into a folder of its own with an `.env` file, and run it as a
+service, for example with systemd and `WorkingDirectory=` set to that folder.
+
+```sh
+persuader-server update --check
+persuader-server update --restart "systemctl restart persuader-server"
+```
+
+Run it in the folder of the server, as a user who may write there. The update
+
+1. loads the release and compares its checksum with the one that GitHub names,
+2. starts the new program to see that it runs here and reaches the database,
+3. saves the database to `backups/`, if tables will change,
+4. updates the tables,
+5. swaps the program and keeps the old one as `persuader-server.old`,
+6. restarts the server, if it knows how.
+
+Until then the old version goes on working, also when a step fails. Changes to the tables only add something, so
+several servers with one database can be updated **one after another without a break**; the previous version works with
+the new tables. The page "System" shows administrators which servers still need the update. It does not start one:
+whoever takes over a session must not be able to change the program.
+
+- **A certain version**: `update --version 1.2.3`, also an older one or a beta.
+- **Without internet**: load the archive elsewhere and use `update --file persuader-server-....tar.gz`. Check the
+  checksum yourself then.
+- **Back to the old version**: put `persuader-server.old` back and restart. The tables can stay as they are.
+- **Back to the old data**: `persuader-server restore backups/....backup` with the address of an **empty** database.
+  Everything after the backup is lost.
+
+`persuader-server backup <file>` saves the database at any time. The file has everything, including email addresses,
+so keep it as safe as the database. It can be restored into **another kind of database**, for example to move from
+PostgreSQL to Oracle: stop all servers, `backup`, change `PERSUADER_SERVER_DATABASE_URL`, `restore`, start. For large
+databases and regular backups use the tools of the database, and `update --no-backup`.
 
 ## Behind a proxy and with several servers
 

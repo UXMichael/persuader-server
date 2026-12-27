@@ -23,6 +23,7 @@ import { ProfilesPage } from "./pages/ProfilesPage";
 import { ProjectPage, ProjectsPage } from "./pages/ProjectsPage";
 import { ProvidersPage } from "./pages/ProvidersPage";
 import { ServerPage } from "./pages/ServerPage";
+import { SystemPage } from "./pages/SystemPage";
 import { TeamsPage } from "./pages/TeamsPage";
 import { TopicPage } from "./pages/TopicPage";
 import { UsersPage } from "./pages/UsersPage";
@@ -174,6 +175,7 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
       ? [
           { value: "users", label: t("nav.users") },
           { value: "providers", label: t("nav.providers") },
+          { value: "system", label: t("nav.system") },
         ]
       : []),
     { value: "account", label: t("nav.account") },
@@ -190,6 +192,7 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
       return id ? <TopicPage key={id} topicKey={id} isAdmin={isAdmin} /> : <KnowledgePage isAdmin={isAdmin} />;
     }
     if (area === "providers" && isAdmin) return <ProvidersPage />;
+    if (area === "system" && isAdmin) return <SystemPage />;
     if (area === "users" && isAdmin) {
       return id ? <ProfilesPage key={id} user={id} /> : <UsersPage me={me} />;
     }

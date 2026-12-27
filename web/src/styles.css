@@ -22,6 +22,11 @@ body {
 }
 
 .g-nav__links {
+  flex-wrap: wrap;
+  height: auto;
+}
+
+.g-nav__link {
   height: 56px;
 }
 

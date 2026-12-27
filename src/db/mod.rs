@@ -272,6 +272,18 @@ impl Db {
 }
 
 impl Transaction {
+    /// Shows only what was there at this moment, whatever others change meanwhile. Before the first query.
+    pub async fn freeze(&mut self) -> Result<()> {
+        let sql = match &mut self.connection {
+            Connection::Postgres(_) => "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
+            Connection::MariaDb(connection) => return mariadb::freeze(connection).await,
+            // Others have to wait before they change what was read. A snapshot would have to be allowed first.
+            Connection::Mssql(_) => "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+            Connection::Oracle(_) => "SET TRANSACTION READ ONLY",
+        };
+        self.execute(sql, vec![]).await.map(drop)
+    }
+
     pub async fn query(&mut self, sql: &str, parameters: Vec<Value>) -> Result<Vec<Row>> {
         Ok(self.run(sql, parameters, true).await?.rows)
     }

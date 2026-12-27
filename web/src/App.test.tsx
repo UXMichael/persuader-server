@@ -261,6 +261,39 @@ test("an address of a tool is checked", () => {
   for (const port of ["", "80", "99999", "5000@evil.example", "5000/x"]) expect(read(port), port).toBeNull();
 });
 
+test("the system page shows servers that need the update, and asks for updates only on request", async () => {
+  const server = { started_at: DATE, seen_at: DATE };
+  fake.routes["GET /api/v1/system"] = () => ({
+    body: {
+      version: "0.10.0",
+      database: "PostgreSQL",
+      tables: { current: 4, pending: [], newer: false },
+      servers: [
+        { ...server, id: "a", name: "one", version: "0.10.0" },
+        { ...server, id: "b", name: "two", version: "0.9.0" },
+      ],
+    },
+  });
+  fake.routes["GET /api/v1/system/updates"] = () => ({ status: 502, body: { error: "updates_unreachable" } });
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "System" }));
+  expect(await screen.findByText(/bring all of them to version 0\.10\.0/)).toBeTruthy();
+  expect(within(screen.getByRole("row", { name: /two/ })).getByText("Needs the update")).toBeTruthy();
+  expect(within(screen.getByRole("row", { name: /one/ })).queryByText("Needs the update")).toBeNull();
+  expect(fake.calls.some(([key]) => key.endsWith("/updates"))).toBe(false);
+
+  const check = screen.getByRole("button", { name: "Check for updates" });
+  await user.click(check);
+  expect((await screen.findByRole("alert")).textContent).toContain("cannot be reached");
+
+  fake.routes["GET /api/v1/system/updates"] = () => ({
+    body: { available: { version: "0.11.0", url: "https://example.com/0.11.0" } },
+  });
+  await user.click(check);
+  expect(await screen.findByText("Version 0.11.0 is available.")).toBeTruthy();
+  expect(screen.getByText("persuader-server update")).toBeTruthy();
+});
+
 const MEMBERS = [
   { id: "1", name: "Ada", role: "lead", active: true },
   { id: "2", name: "Bob", role: "member", active: true },

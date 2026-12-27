@@ -25,6 +25,9 @@ src/                  the server (axum)
                       to passages), words.rs (keywords, BM25), embeddings.rs (embedding model), index.rs (LanceDB)
   projects.rs         teams, projects, boards and work items: who may see and change what (`Rights`)
   db/                 one interface to PostgreSQL, MariaDB, SQL Server and Oracle; migrate.rs applies migrations/
+  backup.rs           saves the database to a file and reads it back, also into another kind of database
+  update.rs           `persuader-server update`; loads what .github/workflows/release.yml publishes
+  system.rs, web.rs   page "System" with the servers that run; the web interface from a folder or in the program
   store.rs, store/    all SQL, written once for all databases
   tests.rs            whole requests, each test with a database of its own
 crates/persuader-client/
@@ -58,6 +61,12 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   database, so rights and deletions count at once. `Store::topics` alone decides who may read a topic.
 - SQL has to work with every database: read the top of `src/db/mod.rs`, and run the tests with all four when you
   change SQL or migrations. SQL Server allows only one path of `ON DELETE CASCADE` from one table to another.
+- `backup.rs` reads tables and columns from the migrations: write each column as `name {type} ...` on a line of its
+  own, new ones as `ALTER TABLE name ADD column {type}`. Migrations only add, and never fill a table with rows.
+  A table that refers to itself does so with one column, `name {uuid} REFERENCES table (id)`.
+- An update starts only on the computer of the server, never through the interface.
+- A release is a pushed tag `X.Y.Z` (no `v`) of the commit with that version in `Cargo.toml`. Do not rename the
+  archives: servers that are installed look for these names.
 - A new migration is a file in `migrations/` and a line in `MIGRATIONS` (`src/db/migrate.rs`). Released ones never
   change.
 - Interface: use Glut. A new component that is useful elsewhere goes into `packages/glut` of persuader-workbench,
@@ -70,8 +79,6 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   Only an email address that the provider has confirmed can make somebody an administrator.
 - Every request for a project, board or work item goes through `open_project` or `open_board`: who is in none of
   its teams gets "not found". Lanes and kinds are those of `core/crates/persuader-boards`.
-- SQL is kept simple, because other databases than PostgreSQL are planned: no arrays, triggers or partial indexes,
-  and no table that `ON DELETE CASCADE` reaches in two ways.
 - Accounts of several providers are connected only by the signed-in user, never by the email address.
 - Requests with the session cookie that change something need the header `x-persuader-request`.
 - A profile can name programs (MCP servers) and approval rules. A tool that uses profiles must ask its user before

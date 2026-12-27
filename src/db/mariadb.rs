@@ -48,6 +48,19 @@ pub async fn run(
     Ok(Outcome { rows, ..Outcome::default() })
 }
 
+/// Ends the empty transaction and begins one that keeps to the rows of this moment.
+pub async fn freeze(connection: &mut MySqlConnection) -> Result<()> {
+    for sql in [
+        "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+        "START TRANSACTION WITH CONSISTENT SNAPSHOT",
+        // For the transactions after this one.
+        "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED",
+    ] {
+        connection.execute(sql).await.map_err(error)?;
+    }
+    Ok(())
+}
+
 fn bind(
     query: Query<'static, sqlx::MySql, MySqlArguments>,
     value: Value,
