@@ -223,9 +223,48 @@ async fn an_interrupted_update_goes_on_where_it_stopped() {
     }
     migrate::stop_after(&db, 3).await.unwrap();
     assert_eq!(migrate::status(&db).await.unwrap().current(), 0);
+    // Begun by a program with other statements.
+    let checksum = "SELECT checksum FROM schema_migrations";
+    let checksum: String = db.query_one(checksum, vec![]).await.unwrap().unwrap().get("checksum").unwrap();
+    let change = "UPDATE schema_migrations SET checksum = $1";
+    db.execute(change, values!["other"]).await.unwrap();
+    assert!(migrate::run(&db).await.is_err());
+    db.execute(change, values![checksum]).await.unwrap();
     migrate::run(&db).await.unwrap();
     assert_eq!(migrate::status(&db).await.unwrap().current(), migrate::latest());
     db.query("SELECT * FROM profiles", vec![]).await.unwrap();
+}
+
+/// Backups rely on it.
+#[tokio::test]
+async fn the_migrations_describe_all_columns() {
+    let db = ready().await;
+    let sql = match db.kind() {
+        Kind::Postgres => {
+            "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'"
+        }
+        Kind::MariaDb => {
+            "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = database()"
+        }
+        Kind::Mssql => "SELECT table_name, column_name FROM information_schema.columns",
+        Kind::Oracle => {
+            "SELECT lower(table_name) AS table_name, lower(column_name) AS column_name FROM user_tab_columns"
+        }
+    };
+    let mut found: Vec<(String, String)> = Vec::new();
+    for row in db.query(sql, vec![]).await.unwrap() {
+        let table: String = row.get("table_name").unwrap();
+        if !table.starts_with("schema_") {
+            found.push((table, row.get("column_name").unwrap()));
+        }
+    }
+    let mut described: Vec<_> = migrate::tables(|_| true)
+        .into_iter()
+        .flat_map(|table| table.columns.into_iter().map(move |(column, _)| (table.name.clone(), column)))
+        .collect();
+    found.sort();
+    described.sort();
+    assert_eq!(found, described);
 }
 
 #[tokio::test]
@@ -237,9 +276,9 @@ async fn a_database_of_a_version_before_0_5_is_taken_over() {
     db.execute("CREATE TABLE _sqlx_migrations (version {long}, success {bool})", vec![]).await.unwrap();
     db.execute("INSERT INTO _sqlx_migrations VALUES (1, true), (3, false)", vec![]).await.unwrap();
     let status = migrate::status(&db).await.unwrap();
-    assert_eq!((status.current(), status.pending), (1, vec!["projects", "pm2"]));
+    assert_eq!((status.current(), status.pending), (1, vec!["projects", "servers", "pm2"]));
     db.execute("UPDATE _sqlx_migrations SET success = true", vec![]).await.unwrap();
-    assert_eq!(migrate::status(&db).await.unwrap().pending, vec!["pm2"]);
+    assert_eq!(migrate::status(&db).await.unwrap().pending, ["servers", "pm2"]);
     // Its tables are there already, so only what is new is created.
     for table in ["users (id {uuid} PRIMARY KEY)", "projects (id {uuid} PRIMARY KEY)"] {
         db.execute(&format!("CREATE TABLE {table}"), vec![]).await.unwrap();

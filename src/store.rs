@@ -25,6 +25,8 @@ const LOGIN_ATTEMPT: Duration = Duration::minutes(10);
 const DEVICE_GRANT: Duration = Duration::minutes(2);
 /// The use of a session is noted only as often as this.
 const SESSION_USE: Duration = Duration::minutes(5);
+/// A server reports every minute.
+const SERVER_GONE: Duration = Duration::minutes(5);
 /// Characters of a column of the type `{key}`.
 const MAX_KEY: usize = 255;
 
@@ -207,6 +209,28 @@ fn all<T>(rows: Vec<Row>, read: fn(&Row) -> db::Result<T>) -> Result<Vec<T>> {
     Ok(rows.iter().map(read).collect::<db::Result<_>>()?)
 }
 
+/// A server that runs with this database.
+#[derive(Debug, Clone, Serialize)]
+pub struct Server {
+    pub id: Uuid,
+    pub name: String,
+    pub version: String,
+    pub started_at: DateTime<Utc>,
+    pub seen_at: DateTime<Utc>,
+}
+
+impl Server {
+    fn read(row: &Row) -> db::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            name: row.get("name")?,
+            version: row.get("version")?,
+            started_at: row.get("started_at")?,
+            seen_at: row.get("seen_at")?,
+        })
+    }
+}
+
 /// The outcome of connecting an account to a user.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Linked {
@@ -225,6 +249,10 @@ impl Store {
         Self { db }
     }
 
+    pub fn db(&self) -> &Db {
+        &self.db
+    }
+
     pub async fn ping(&self) -> Result<()> {
         self.db.query("SELECT count(*) AS users FROM users WHERE id IS NULL", vec![]).await?;
         Ok(())
@@ -234,7 +262,30 @@ impl Store {
         self.db.execute("DELETE FROM sessions WHERE expires_at < {now}", vec![]).await?;
         self.db.execute("DELETE FROM login_attempts WHERE expires_at < {now}", vec![]).await?;
         self.db.execute("DELETE FROM device_grants WHERE expires_at < {now}", vec![]).await?;
+        let gone = values![Utc::now() - SERVER_GONE];
+        self.db.execute("DELETE FROM servers WHERE seen_at < $1", gone).await?;
         Ok(())
+    }
+
+    // Servers
+
+    pub async fn report_server(&self, id: Uuid, name: &str, version: &str) -> Result<()> {
+        let known = self.db.execute("UPDATE servers SET seen_at = {now} WHERE id = $1", values![id]).await?;
+        if known == 0 {
+            const SQL: &str = "INSERT INTO servers (id, name, version) VALUES ($1, $2, $3)";
+            self.db.execute(SQL, values![id, short(name), version]).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn remove_server(&self, id: Uuid) -> Result<()> {
+        self.db.execute("DELETE FROM servers WHERE id = $1", values![id]).await?;
+        Ok(())
+    }
+
+    pub async fn servers(&self) -> Result<Vec<Server>> {
+        const SQL: &str = "SELECT * FROM servers WHERE seen_at >= $1 ORDER BY name, started_at, id";
+        all(self.db.query(SQL, values![Utc::now() - SERVER_GONE]).await?, Server::read)
     }
 
     // Users

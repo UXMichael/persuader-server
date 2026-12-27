@@ -23,6 +23,7 @@ import { LoginPage } from "./pages/LoginPage";
 import { ProfilesPage } from "./pages/ProfilesPage";
 import { ProvidersPage } from "./pages/ProvidersPage";
 import { ServerPage } from "./pages/ServerPage";
+import { SystemPage } from "./pages/SystemPage";
 import { UsersPage } from "./pages/UsersPage";
 
 type State =
@@ -173,6 +174,7 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
       ? [
           { value: "users", label: t("nav.users") },
           { value: "providers", label: t("nav.providers") },
+          { value: "system", label: t("nav.system") },
         ]
       : []),
     { value: "account", label: t("nav.account") },
@@ -190,6 +192,7 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
     }
     if (area === "account") return <AccountPage me={me} providers={info.providers} />;
     if (area === "providers" && isAdmin) return <ProvidersPage />;
+    if (area === "system" && isAdmin) return <SystemPage />;
     if (area === "users" && isAdmin) {
       return id ? <ProfilesPage key={id} user={id} /> : <UsersPage me={me} />;
     }

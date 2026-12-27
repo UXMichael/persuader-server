@@ -14,6 +14,7 @@
     "teams": "Teams",
     "users": "Users",
     "providers": "Sign-in",
+    "system": "System",
     "account": "Account"
   },
   "role": {
@@ -34,6 +35,7 @@
     "name_taken": "There is already an entry with this name.",
     "provider_not_ready": "This provider is not set up yet.",
     "invalid": "Some values are wrong.",
+    "updates_unreachable": "The list of versions cannot be reached. The log of the server has the details.",
     "unreachable": "The server cannot be reached.",
     "internal": "The server could not answer. Its log has the details."
   },
@@ -110,6 +112,32 @@
     "open": "Not set up",
     "callback": "Callback address registered at the provider:",
     "setup": "Register this callback address at the provider and set {{variable}}_CLIENT_ID and {{variable}}_CLIENT_SECRET for the server:"
+  },
+  "system": {
+    "title": "System",
+    "subtitle": "The servers that work with this database.",
+    "version": "This server",
+    "database": "Database",
+    "tables": "State of the tables",
+    "tablesReady": "Up to date",
+    "tablesPending_one": "{{count}} change is pending",
+    "tablesPending_other": "{{count}} changes are pending",
+    "tablesNewer": "Newer than this server",
+    "mixed": "The servers have different versions.",
+    "mixedHint": "That is fine during an update. Afterwards bring all of them to version {{version}}.",
+    "servers": "Servers",
+    "server": "Name",
+    "serverVersion": "Version",
+    "started": "Started",
+    "seen": "Last report",
+    "old": "Needs the update",
+    "updates": "Updates",
+    "updatesHint": "This server asks GitHub for them.",
+    "check": "Check for updates",
+    "newest": "This server has the newest version.",
+    "available": "Version {{version}} is available.",
+    "how": "Run this on every server, one after another. It saves the database when tables change, and swaps the program. Restart the server afterwards.",
+    "changes": "What changes: {{url}}"
   },
   "users": {
     "title": "Users",
