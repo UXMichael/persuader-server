@@ -1,0 +1,32 @@
+# Adds Caddy, which makes server and test Keycloak reachable from the internet with HTTPS:
+#   docker compose -f compose.yaml -f compose.public.yaml up -d --wait
+# Ports 80 and 443 of the domain must lead to this computer. The passwords have no defaults here, because those in
+# this repository are known to everybody. PostgreSQL, Mailpit and the admin console of Keycloak stay local.
+services:
+  keycloak:
+    environment:
+      KC_HOSTNAME: https://${PERSUADER_DOMAIN:?Set PERSUADER_DOMAIN in .env}/keycloak
+      # The admin console at http://localhost:8081 goes on working.
+      KC_HOSTNAME_ADMIN: http://localhost:8081
+      KC_PROXY_HEADERS: xforwarded
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${PERSUADER_TEST_ADMIN_PASSWORD:?Set PERSUADER_TEST_ADMIN_PASSWORD in .env}
+      PERSUADER_TEST_USER_PASSWORD: ${PERSUADER_TEST_USER_PASSWORD:?Set PERSUADER_TEST_USER_PASSWORD in .env}
+
+  caddy:
+    image: caddy:2
+    environment:
+      PERSUADER_DOMAIN: ${PERSUADER_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+    extra_hosts:
+      # Docker Desktop has this name already, Docker on Linux needs it.
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./docker/caddy:/etc/caddy:ro
+      # The certificates: Let's Encrypt gives only a few a week.
+      - caddy:/data
+    depends_on: [keycloak]
+
+volumes:
+  caddy:

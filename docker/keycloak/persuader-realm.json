@@ -4,6 +4,17 @@
   "enabled": true,
   "sslRequired": "none",
   "registrationAllowed": false,
+  "resetPasswordAllowed": true,
+  "bruteForceProtected": true,
+  "smtpServer": {
+    "host": "mailpit",
+    "port": "1025",
+    "from": "keycloak@persuader.test",
+    "fromDisplayName": "persuader (Test)",
+    "auth": "false",
+    "ssl": "false",
+    "starttls": "false"
+  },
   "internationalizationEnabled": true,
   "supportedLocales": ["de", "en"],
   "defaultLocale": "de",
@@ -14,14 +25,15 @@
       "enabled": true,
       "protocol": "openid-connect",
       "publicClient": false,
-      "secret": "persuader-dev-secret",
+      "secret": "${PERSUADER_SERVER_KEYCLOAK_CLIENT_SECRET}",
       "standardFlowEnabled": true,
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "redirectUris": [
         "http://localhost:8420/auth/callback/keycloak",
         "http://localhost:8421/auth/callback/keycloak",
-        "http://localhost:5180/auth/callback/keycloak"
+        "http://localhost:5180/auth/callback/keycloak",
+        "${PERSUADER_SERVER_PUBLIC_URL}/auth/callback/keycloak"
       ],
       "attributes": { "pkce.code.challenge.method": "S256" }
     }
@@ -34,7 +46,7 @@
       "firstName": "Ada",
       "lastName": "Admin",
       "enabled": true,
-      "credentials": [{ "type": "password", "value": "admin", "temporary": false }]
+      "credentials": [{ "type": "password", "value": "${PERSUADER_TEST_ADMIN_PASSWORD}", "temporary": false }]
     },
     {
       "username": "anna",
@@ -43,7 +55,7 @@
       "firstName": "Anna",
       "lastName": "Anwenderin",
       "enabled": true,
-      "credentials": [{ "type": "password", "value": "anna", "temporary": false }]
+      "credentials": [{ "type": "password", "value": "${PERSUADER_TEST_USER_PASSWORD}", "temporary": false }]
     }
   ]
 }
