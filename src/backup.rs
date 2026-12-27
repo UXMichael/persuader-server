@@ -3,7 +3,7 @@
 //! The file is compressed text with one JSON value per line: a head, then for each table a line with its name and
 //! columns followed by its rows, and at the end the number of rows, so that a file that was cut off is noticed.
 
-use crate::db::{Db, Row, Value as DbValue, migrate};
+use crate::db::{Db, Error, Row, Value as DbValue, migrate};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use chrono::{DateTime, Utc};
@@ -96,14 +96,22 @@ async fn write_file(db: &Db, path: &Path, migrations: &[i64]) -> Result<u64> {
         let columns: Vec<_> = table.columns.iter().map(|(name, _)| name.clone()).collect();
         let sql = format!("SELECT {} FROM {}", columns.join(", "), table.name);
         line(&mut out, &Line::Table { name: table.name.clone(), columns })?;
-        let mut rows = transaction.query(&sql, vec![]).await?;
-        if let Some(parent) = &table.parent {
-            rows = parents_first(rows, |row| Ok((row.get("id")?, row.get(parent)?)))?;
-        }
-        for row in rows {
-            let values = table.columns.iter().map(|(name, kind)| read(&row, name, kind));
+        let mut write = |row: &Row| -> Result<()> {
+            let values = table.columns.iter().map(|(name, kind)| read(row, name, kind));
             line(&mut out, &Line::Row(values.collect::<Result<_>>()?))?;
             count += 1;
+            Ok(())
+        };
+        if let Some(parent) = &table.parent {
+            let rows = transaction.query(&sql, vec![]).await?;
+            for row in parents_first(rows, |row| Ok((row.get("id")?, row.get(parent)?)))? {
+                write(&row)?;
+            }
+        } else {
+            // One by one: all files of the knowledge together may be larger than the memory.
+            transaction
+                .stream(&sql, &mut |row| write(&row).map_err(|error| Error::new(format!("{error:#}"))))
+                .await?;
         }
     }
     transaction.commit().await?;

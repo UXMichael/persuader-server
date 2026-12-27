@@ -1,6 +1,6 @@
 [package]
 name = "persuader-server"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 # Required by LanceDB in persuader-knowledge.
 rust-version = "1.95"
@@ -21,6 +21,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 clap = { version = "4", features = ["derive", "env"] }
 dotenvy = "0.15"
 flate2 = "1"
+futures-util = { version = "0.3", default-features = false }
 hostname = "0.4"
 # Only to check configs against the schema that is part of the program, so nothing is ever loaded.
 jsonschema = { version = "0.67", default-features = false, features = ["idna"] }
