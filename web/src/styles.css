@@ -115,6 +115,11 @@ p.muted,
   overflow-wrap: anywhere;
 }
 
+.search > .g-input {
+  flex: 1;
+  min-width: 200px;
+}
+
 /* Forms and details at the edge of the window, whatever the page has scrolled to. */
 .g-drawer.side {
   position: fixed;
@@ -186,4 +191,15 @@ p.muted,
 
 .item-foot {
   justify-content: space-between;
+}
+
+/* More tabs than a phone is wide: they scroll, not the page. The line below the active one needs a pixel. */
+.tabs-scroll {
+  overflow-x: auto;
+  padding-bottom: 1px;
+}
+
+.document-link {
+  color: var(--brand-strong);
+  overflow-wrap: break-word;
 }

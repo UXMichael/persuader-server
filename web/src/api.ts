@@ -63,6 +63,63 @@ export interface ProfileDraft {
   config: unknown;
 }
 
+/** A part of the knowledge that is searched by itself, as the signed-in user sees it. */
+export interface Topic {
+  id: string;
+  /** How clients address it. */
+  key: string;
+  name: string;
+  description: string;
+  language: TopicLanguage;
+  /** Whether all users may read it, or only its members. */
+  everyone: boolean;
+  version: number;
+  updated_at: string;
+  /** Whether the user may add and delete documents. */
+  can_edit: boolean;
+  documents: number;
+  passages: number;
+}
+
+export type TopicLanguage = "german" | "english" | "other";
+
+export interface TopicDraft {
+  name: string;
+  description: string;
+  everyone: boolean;
+}
+
+export interface TopicMember {
+  user_id: string;
+  name: string;
+  email: string | null;
+  can_edit: boolean;
+}
+
+export interface TopicDocument {
+  id: string;
+  name: string;
+  bytes: number;
+  passages: number;
+  created_at: string;
+  /** Whether the search by meaning can find it. */
+  embedded: boolean;
+  /** The embedding model failed; the server tries again. */
+  failed: boolean;
+}
+
+export interface FoundPassage {
+  topic: string;
+  document_id: string;
+  document: string;
+  title: string;
+  /** 0 when the document has no lines. */
+  line: number;
+  text: string;
+  /** At most 1; null when only keywords found it. */
+  similarity: number | null;
+}
+
 export interface Server {
   id: string;
   name: string;
@@ -135,6 +192,8 @@ export interface Project extends Named {
   updated_at: string;
   teams: ProjectTeam[];
   boards: (Board & { open: number; done: number })[];
+  /** The knowledge of the project. */
+  topics: { key: string; name: string }[];
   manage: boolean;
   can_delete: boolean;
 }
@@ -271,6 +330,28 @@ export const createProfile = (user: string, draft: ProfileDraft) =>
 export const updateProfile = (id: string, version: number, draft: ProfileDraft) =>
   call<Profile>("PUT", `${v1}/profiles/${id}`, { ...draft, version });
 export const deleteProfile = (id: string) => call<null>("DELETE", `${v1}/profiles/${id}`);
+/** `semantic` says whether the server also searches by meaning. */
+export const listTopics = () => call<{ semantic: boolean; topics: Topic[] }>("GET", `${v1}/knowledge`);
+const topicPath = (key: string) => `${v1}/knowledge/topics/${encodeURIComponent(key)}`;
+export const createTopic = (draft: TopicDraft & { language: TopicLanguage }) =>
+  call<Topic>("POST", `${v1}/knowledge/topics`, draft);
+/** Fails with `outdated` when the topic is not at `version` any more. */
+export const updateTopic = (key: string, version: number, draft: TopicDraft) =>
+  call<Topic>("PUT", topicPath(key), { ...draft, version });
+export const deleteTopic = (key: string) => call<null>("DELETE", topicPath(key));
+export const listTopicMembers = (key: string) => call<TopicMember[]>("GET", `${topicPath(key)}/members`);
+export const setTopicMember = (key: string, user: string, canEdit: boolean) =>
+  call<null>("PUT", `${topicPath(key)}/members/${user}`, { can_edit: canEdit });
+export const deleteTopicMember = (key: string, user: string) => call<null>("DELETE", `${topicPath(key)}/members/${user}`);
+export const listDocuments = (key: string) => call<TopicDocument[]>("GET", `${topicPath(key)}/documents`);
+/** `content` is Base64. A document with the same name is replaced. */
+export const addDocument = (key: string, name: string, content: string) =>
+  call<null>("POST", `${topicPath(key)}/documents`, { name, content });
+export const deleteDocument = (key: string, id: string) => call<null>("DELETE", `${topicPath(key)}/documents/${id}`);
+/** Address of the original file. Only in a browser, which sends the cookie. */
+export const documentUrl = (key: string, id: string) => `${topicPath(key)}/documents/${id}`;
+export const searchKnowledge = (topics: string[], query: string) =>
+  call<{ semantic: boolean; passages: FoundPassage[] }>("POST", `${v1}/knowledge/search`, { topics, query });
 
 export const getDirectory = () => call<Directory>("GET", `${v1}/directory`);
 export const listTeams = () => call<Team[]>("GET", `${v1}/teams`);
@@ -311,6 +392,11 @@ export const listComments = (board: string, number: number) =>
 export const addComment = (board: string, number: number, text: string) =>
   call<null>("POST", `${item(board, number)}/comments`, { text });
 
+/** Lets the teams of a project read a topic. */
+export const addProjectTopic = (project: string, key: string) =>
+  call<null>("PUT", `${v1}/projects/${project}/topics/${encodeURIComponent(key)}`);
+export const removeProjectTopic = (project: string, key: string) =>
+  call<null>("DELETE", `${v1}/projects/${project}/topics/${encodeURIComponent(key)}`);
 /** A one-time code for a tool on this computer. */
 export const grantDevice = (name: string, challenge: string) =>
   call<{ code: string }>("POST", `${v1}/device/grants`, { name, challenge });

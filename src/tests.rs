@@ -368,6 +368,222 @@ async fn live_keycloak_signs_in() {
     assert_eq!((&me["role"], &me["name"]), (&json!("admin"), &json!("Ada Admin")));
 }
 
+/// Stands in for an embedding model: the vector says whether a text is about money, animals or neither.
+async fn fake_model() -> String {
+    let embeddings = post(|Json(body): Json<Value>| async move {
+        let vector = |text: &str| {
+            let has = |words: &[&str]| f32::from(words.iter().any(|word| text.to_lowercase().contains(word)));
+            json!([has(&["tax", "money"]), has(&["cat", "pet"]), 0.1])
+        };
+        let texts = body["input"].as_array().unwrap().iter().enumerate();
+        let data: Vec<_> = texts
+            .map(|(index, text)| json!({ "index": index, "embedding": vector(text.as_str().unwrap()) }))
+            .collect();
+        Json(json!({ "data": data }))
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let model = Router::new().route("/v1/embeddings", embeddings);
+    tokio::spawn(async move { axum::serve(listener, model).await });
+    format!("http://{address}/v1")
+}
+
+const TOPICS: &str = "/api/v1/knowledge/topics";
+
+async fn new_topic(app: &App, admin: &str, name: &str, everyone: bool) -> String {
+    let body = json!({ "name": name, "language": "english", "everyone": everyone });
+    let created = send(app, Method::POST, TOPICS, admin, body).await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    created.body["key"].as_str().unwrap().to_owned()
+}
+
+async fn upload(app: &App, credential: &str, topic: &str, name: &str, text: &str) -> Answer {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let body = json!({ "name": name, "content": STANDARD.encode(text) });
+    send(app, Method::POST, &format!("{TOPICS}/{topic}/documents"), credential, body).await
+}
+
+/// The names of the documents that a search finds.
+async fn search(app: &App, credential: &str, topics: Value, query: &str) -> Vec<String> {
+    let body = json!({ "topics": topics, "query": query });
+    let answer = send(app, Method::POST, "/api/v1/knowledge/search", credential, body).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let passages = answer.body["passages"].as_array().unwrap();
+    passages.iter().map(|passage| passage["document"].as_str().unwrap().to_owned()).collect()
+}
+
+#[tokio::test]
+async fn topics_are_searched_separately_and_by_those_who_may() {
+    let db = ready().await;
+    let app = app(&db, &[]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let (ann_id, ann) = user(&app, "ann", Role::User).await;
+    let (_, bob) = user(&app, "bob", Role::User).await;
+
+    let refused = send(&app, Method::POST, TOPICS, &ann, json!({ "name": "x", "language": "other" })).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    let tax = new_topic(&app, &admin, "Tax rules in Europe", false).await;
+    let spend = new_topic(&app, &admin, "Spend categories", true).await;
+    assert_eq!((tax.as_str(), spend.as_str()), ("tax-rules-in-europe", "spend-categories"));
+    let again = json!({ "name": "tax rules in europe", "language": "other" });
+    assert_eq!(send(&app, Method::POST, TOPICS, &admin, again).await.body["error"], "name_taken");
+
+    assert_eq!(
+        upload(&app, &admin, &tax, "vat.md", "# VAT\nThe rate is 19 %.").await.status,
+        StatusCode::CREATED
+    );
+    upload(&app, &admin, &spend, "travel.md", "Hotels and trains, rate them.").await;
+    let invalid = upload(&app, &admin, &tax, "empty.md", " ").await;
+    assert_eq!(invalid.body["issues"][0]["path"], "content");
+
+    // Each topic by itself, or both together; names work like keys.
+    assert_eq!(search(&app, &admin, json!([tax]), "rates").await, ["vat.md"]);
+    assert_eq!(search(&app, &admin, json!(["Spend categories"]), "rates").await, ["travel.md"]);
+    assert_eq!(search(&app, &admin, json!([tax, spend]), "rates").await.len(), 2);
+
+    // Bob sees only what is for everyone and learns nothing about the rest.
+    let list = read(&app, "/api/v1/knowledge", &bob).await.body;
+    assert_eq!((&list["topics"][0]["key"], list["topics"].as_array().unwrap().len()), (&json!(spend), 1));
+    assert_eq!(list["semantic"], false);
+    let hidden = json!({ "topics": [spend, tax], "query": "rate" });
+    let hidden = send(&app, Method::POST, "/api/v1/knowledge/search", &bob, hidden).await;
+    assert_eq!(hidden.body["issues"][0]["path"], "topics");
+    let documents = format!("{TOPICS}/{tax}/documents");
+    assert_eq!(read(&app, &documents, &bob).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(upload(&app, &bob, &spend, "x.md", "x").await.status, StatusCode::FORBIDDEN);
+
+    // Ann may read, then also edit, then neither.
+    let member = format!("{TOPICS}/{tax}/members/{ann_id}");
+    send(&app, Method::PUT, &member, &admin, json!({ "can_edit": false })).await;
+    assert_eq!(search(&app, &ann, json!([tax]), "vat").await, ["vat.md"]);
+    assert_eq!(upload(&app, &ann, &tax, "x.md", "x").await.status, StatusCode::FORBIDDEN);
+    send(&app, Method::PUT, &member, &admin, json!({ "can_edit": true })).await;
+    assert_eq!(read(&app, &format!("{TOPICS}/{tax}/members"), &admin).await.body[0]["can_edit"], true);
+    assert_eq!(read(&app, &format!("{TOPICS}/{tax}/members"), &ann).await.status, StatusCode::FORBIDDEN);
+
+    // The same name replaces the document.
+    assert_eq!(upload(&app, &ann, &tax, "vat.md", "Reduced: 7 %").await.status, StatusCode::CREATED);
+    assert!(search(&app, &ann, json!([tax]), "rate").await.is_empty());
+    let found = read(&app, &documents, &ann).await.body;
+    assert_eq!((found.as_array().unwrap().len(), &found[0]["bytes"]), (1, &json!(12)));
+    let document = format!("{documents}/{}", found[0]["id"].as_str().unwrap());
+    let file = read(&app, &document, &ann).await;
+    assert_eq!(file.headers[header::CONTENT_DISPOSITION], "attachment; filename*=UTF-8''vat.md");
+    // Not through a topic it does not belong to.
+    let elsewhere = document.replace(&tax, &spend);
+    assert_eq!(read(&app, &elsewhere, &ann).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        send(&app, Method::DELETE, &elsewhere, &admin, Value::Null).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(send(&app, Method::DELETE, &document, &ann, Value::Null).await.status, StatusCode::NO_CONTENT);
+    assert!(search(&app, &ann, json!([tax]), "reduced").await.is_empty());
+    send(&app, Method::DELETE, &member, &admin, Value::Null).await;
+    assert_eq!(read(&app, &documents, &ann).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_teams_of_a_project_read_its_topics() {
+    let db = ready().await;
+    let app = app(&db, &[]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let (lea_id, lea) = user(&app, "lea", Role::User).await;
+    let team = create(&app, "/api/v1/teams", &admin, json!({ "name": "Web" })).await;
+    let member = format!("/api/v1/teams/{team}/members/{lea_id}");
+    send(&app, Method::PUT, &member, &admin, json!({ "role": "lead" })).await;
+    let project = create(&app, "/api/v1/projects", &admin, json!({ "name": "A", "teams": [team] })).await;
+    let project = format!("/api/v1/projects/{project}");
+    let tax = new_topic(&app, &admin, "Tax", false).await;
+    let documents = format!("{TOPICS}/{tax}/documents");
+    let link = format!("{project}/topics/{tax}");
+
+    // Not even a lead can give a team the knowledge of others.
+    assert_eq!(status(&app, Method::PUT, &link, &lea, Value::Null).await, 403);
+    assert_eq!(status(&app, Method::GET, &documents, &lea, Value::Null).await, 404);
+    assert_eq!(status(&app, Method::PUT, &link, &admin, Value::Null).await, 204);
+    assert_eq!(status(&app, Method::PUT, &link, &admin, Value::Null).await, 204);
+    assert_eq!(read(&app, &project, &lea).await.body["topics"], json!([{ "key": "tax", "name": "Tax" }]));
+    assert_eq!(status(&app, Method::GET, &documents, &lea, Value::Null).await, 200);
+    assert_eq!(upload(&app, &lea, &tax, "x.md", "x").await.status, StatusCode::FORBIDDEN);
+    assert_eq!(status(&app, Method::DELETE, &link, &admin, Value::Null).await, 204);
+    assert_eq!(status(&app, Method::GET, &documents, &lea, Value::Null).await, 404);
+}
+
+#[tokio::test]
+async fn a_topic_is_saved_over_the_version_it_was_opened_with() {
+    let db = ready().await;
+    let app = app(&db, &[]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let path = format!("{TOPICS}/{}", new_topic(&app, &admin, "Tax", false).await);
+    let change = |version: i64| json!({ "name": "Taxes", "everyone": true, "version": version });
+    let saved = send(&app, Method::PUT, &path, &admin, change(1)).await.body;
+    assert_eq!(
+        (&saved["name"], &saved["key"], &saved["everyone"]),
+        (&json!("Taxes"), &json!("tax"), &json!(true))
+    );
+    assert_eq!(send(&app, Method::PUT, &path, &admin, change(1)).await.body["error"], "outdated");
+    assert_eq!(send(&app, Method::DELETE, &path, &admin, Value::Null).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(read(&app, &path, &admin).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn servers_share_vectors_and_find_by_meaning() {
+    let db = ready().await;
+    let url = fake_model().await;
+    let (dir, other_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let arguments = |url: &str, dir: &tempfile::TempDir| {
+        ["--embedding-url", url, "--embedding-model", "m", "--data-dir", dir.path().to_str().unwrap()]
+            .map(str::to_owned)
+    };
+    let first = arguments(&url, &dir);
+    let first = app(&db, &first.each_ref().map(String::as_str));
+    // The second one cannot reach the model, so it can only have the vectors from the first.
+    let second = arguments("http://127.0.0.1:1/v1", &other_dir);
+    let second = app(&db, &second.each_ref().map(String::as_str));
+
+    let (_, admin) = user(&first, "ada", Role::Admin).await;
+    let tax = new_topic(&first, &admin, "Tax", true).await;
+    let pets = new_topic(&first, &admin, "Pets", true).await;
+    upload(&first, &admin, &tax, "vat.md", "A tax on goods").await;
+    upload(&first, &admin, &pets, "cats.md", "A cat sleeps").await;
+    assert!(second.knowledge.update().await.is_err());
+    let state = async |topic: &str| {
+        read(&first, &format!("{TOPICS}/{topic}/documents"), &admin).await.body[0].clone()
+    };
+    assert_eq!(
+        (state(&tax).await["failed"].clone(), state(&tax).await["embedded"].clone()),
+        (json!(true), json!(false))
+    );
+    db.execute("UPDATE embeddings SET claimed_until = {now}", vec![]).await.unwrap();
+
+    first.knowledge.update().await.unwrap();
+    assert_eq!(state(&tax).await["embedded"], true);
+    // No word in common.
+    assert_eq!(search(&first, &admin, json!([tax, pets]), "money").await[0], "vat.md");
+    assert_eq!(search(&first, &admin, json!([pets]), "money").await, ["cats.md"]);
+    second.knowledge.update().await.unwrap();
+    let copied = |dir: &tempfile::TempDir| std::fs::read_dir(dir.path().join("knowledge")).unwrap().count();
+    assert_eq!((copied(&dir), copied(&other_dir)), (2, 2));
+    // Without the model the search still finds words.
+    assert!(search(&second, &admin, json!([tax]), "money").await.is_empty());
+    assert_eq!(search(&second, &admin, json!([tax]), "goods").await, ["vat.md"]);
+
+    // Deleted documents and topics disappear at once, also from servers that have not noticed yet.
+    let document = format!("{TOPICS}/{pets}/documents/{}", state(&pets).await["id"].as_str().unwrap());
+    send(&second, Method::DELETE, &document, &admin, Value::Null).await;
+    assert!(search(&first, &admin, json!([pets]), "money").await.is_empty());
+    send(&second, Method::DELETE, &format!("{TOPICS}/{tax}"), &admin, Value::Null).await;
+    first.knowledge.update().await.unwrap();
+    assert_eq!(copied(&dir), 1);
+
+    // A damaged database is built again.
+    upload(&first, &admin, &pets, "dogs.md", "Another pet").await;
+    first.knowledge.update().await.unwrap();
+    std::fs::remove_dir_all(dir.path().join("knowledge")).unwrap();
+    first.knowledge.update().await.unwrap();
+    assert_eq!(search(&first, &admin, json!([pets]), "cat").await, ["dogs.md"]);
+}
+
 #[tokio::test]
 async fn administrators_see_the_servers_and_updates() {
     let db = ready().await;

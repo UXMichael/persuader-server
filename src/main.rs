@@ -9,6 +9,7 @@ mod backup;
 mod config;
 mod db;
 mod error;
+mod knowledge;
 mod profiles;
 mod projects;
 mod secret;
@@ -41,13 +42,15 @@ pub struct App {
     pub store: Store,
     pub options: Arc<Options>,
     pub auth: Arc<auth::Auth>,
+    pub knowledge: Arc<knowledge::Knowledge>,
 }
 
 impl App {
     fn new(store: Store, options: Options) -> Result<Self> {
         options.check()?;
         let auth = auth::Auth::new(options.providers()?)?;
-        Ok(Self { store, options: Arc::new(options), auth: Arc::new(auth) })
+        let knowledge = Arc::new(knowledge::Knowledge::new(store.clone(), &options)?);
+        Ok(Self { store, options: Arc::new(options), auth: Arc::new(auth), knowledge })
     }
 }
 
@@ -57,8 +60,9 @@ async fn main() -> Result<()> {
         Err(error) if !error.not_found() => return Err(error).context("could not read the .env file"),
         _ => {}
     }
-    // The driver for SQL Server reports every step of every statement, and errors that the server handles or reports itself.
-    let filter = || EnvFilter::new("info,mssql_tds=off,mssql_rs=warn");
+    // The driver for SQL Server reports every step of every statement, and errors that the server handles or reports
+    // itself. LanceDB reports every file.
+    let filter = || EnvFilter::new("info,mssql_tds=off,mssql_rs=warn,lance=warn");
     tracing_subscriber::fmt()
         // The commands answer on the standard output.
         .with_writer(std::io::stderr)
@@ -111,6 +115,9 @@ async fn main() -> Result<()> {
         }
     });
 
+    let knowledge = app.knowledge.clone();
+    tokio::spawn(async move { knowledge.run().await });
+
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("could not listen on {listen}"))?;
@@ -162,6 +169,7 @@ fn router(app: App) -> Router {
     let header = |name, value| SetResponseHeaderLayer::overriding(name, HeaderValue::from_static(value));
     let dynamic = api::router()
         .merge(projects::router())
+        .merge(knowledge::router())
         .merge(auth::router())
         .layer(header(header::CACHE_CONTROL, "no-store"));
     Router::new()

@@ -21,6 +21,7 @@ pub struct Migration {
 pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 1, name: "initial", sql: include_str!("../../migrations/0001_initial.sql") },
     Migration { version: 3, name: "projects", sql: include_str!("../../migrations/0003_projects.sql") },
+    Migration { version: 4, name: "knowledge", sql: include_str!("../../migrations/0004_knowledge.sql") },
     Migration { version: 5, name: "servers", sql: include_str!("../../migrations/0005_servers.sql") },
 ];
 

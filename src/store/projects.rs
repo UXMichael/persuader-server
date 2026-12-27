@@ -572,6 +572,6 @@ async fn end_of(transaction: &mut Transaction, board: Uuid, lane: Lane) -> db::R
 }
 
 /// For changes that name the version they started from.
-fn current(rows: u64) -> ApiResult<()> {
+pub(super) fn current(rows: u64) -> ApiResult<()> {
     if rows == 0 { Err(ApiError::Outdated) } else { Ok(()) }
 }
