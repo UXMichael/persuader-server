@@ -236,7 +236,7 @@ async fn add_document(
         (name, content, passages)
     })
     .await?;
-    app.store.add_document(&topic, &name, &content, &passages?).await?;
+    app.store.add_document(&topic, &name, content, &passages?).await?;
     app.knowledge.changed.notify_one();
     Ok(StatusCode::CREATED)
 }

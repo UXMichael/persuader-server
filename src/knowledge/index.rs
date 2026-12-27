@@ -1,7 +1,7 @@
 //! The vector database of this server: LanceDB files in its own data directory, a directory for each topic.
 //!
-//! It holds only vectors and where they belong. All of it comes from PostgreSQL, so servers need not know of
-//! each other, and a directory can be deleted at any time. What a search finds is looked up in PostgreSQL
+//! It holds only vectors and where they belong. All of it comes from the database that all servers share, so servers need not know of
+//! each other, and a directory can be deleted at any time. What a search finds is looked up there
 //! again, so nothing is shown that was deleted there a moment ago.
 
 use crate::store::{Hit, Store};
@@ -32,7 +32,7 @@ impl Index {
         Collection::new(self.dir.join(topic.to_string()), "documents", &self.model)
     }
 
-    /// Makes the database match PostgreSQL. Only one task may do this at a time.
+    /// Makes the database match the shared database. Only one task may do this at a time.
     pub async fn sync(&self, store: &Store) -> Result<()> {
         let topics = store.embedded_documents(&self.model).await?;
         self.forget_others(&topics)?;
@@ -132,7 +132,7 @@ impl Reader for Vectors {
         self.read = self.runtime.block_on(vectors);
         self.failed = self.read.is_err();
         let count = self.read.as_ref().map_or(0, Vec::len);
-        // The text stays in PostgreSQL; an empty one would be left out of searches.
+        // The text stays in the shared database; an empty one would be left out of searches.
         (0..count).map(|line| Passage { line, title: String::new(), text: "-".into() }).collect()
     }
 

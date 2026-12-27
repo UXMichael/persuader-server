@@ -2,7 +2,7 @@
 Zentralisierte Server zur Konfiguration der Persuader Werkzeug reihe.
 Es sollen nutzer verwaltet werden können. Auch zentralisierte Umegebungsprofile pro Nutzer.
 EIn Nutzer kann zum Beispiel ein Profil haben welches nur zur Projektplanung ist. Und ein Profil zur Softwareentwicklung welches zum Beispiel MCP Tools beeinhaltet und Git / Gitlab / github werkzeuge. In den Persuader Werkzeugen können mehrere Persuader Server hinterlegt sein welche bei einem eingeloggten Nutzer sich die Profile vom Persuader Server holt.
-Zur Ausfallsicherheit können mehrere persuader server laufen. Diese dürfen sich nicht stören. Entschieden (2026-12-27): Alle Server nutzen dieselbe PostgreSQL-Datenbank und sprechen nicht direkt miteinander.
+Zur Ausfallsicherheit können mehrere persuader server laufen. Diese dürfen sich nicht stören. Entschieden (2026-12-27): Alle Server nutzen dieselbe Datenbank und sprechen nicht direkt miteinander. Die Datenbank kann PostgreSQL, MariaDB, SQL Server oder Oracle sein.
 
 # Development
 Zum entwickeln wird ein Keycloak als docker container verwendet.
@@ -14,7 +14,7 @@ Zum entwickeln wird ein Keycloak als docker container verwendet.
 ## Layout
 
 ```
-src/                  the server (axum, sqlx)
+src/                  the server (axum)
   main.rs             start, router, headers
   config.rs           options: command line, PERSUADER_SERVER_* or .env; client secrets from the environment only
   auth/mod.rs         sign-in at a provider and the way back; oidc.rs (GitLab, Google, Keycloak), github.rs (OAuth 2.0),
@@ -24,7 +24,8 @@ src/                  the server (axum, sqlx)
   knowledge/          topics with documents and their search: mod.rs (search, computing vectors), api.rs, text.rs (documents
                       to passages), words.rs (keywords, BM25), embeddings.rs (embedding model), index.rs (LanceDB)
   projects.rs         teams, projects, boards and work items: who may see and change what (`Rights`)
-  store.rs, store/    all SQL; migrations/ is applied at the start
+  db/                 one interface to PostgreSQL, MariaDB, SQL Server and Oracle; migrate.rs applies migrations/
+  store.rs, store/    all SQL, written once for all databases
   tests.rs            whole requests, each test with a database of its own
 crates/persuader-client/
                       for every persuader tool: sign-in through the browser, `servers.json` with the tokens, requests
@@ -41,6 +42,7 @@ workbench/            submodule persuader-workbench: the component library packa
 ```sh
 docker compose up -d --wait         # PostgreSQL and Keycloak, needed for the tests of the server
 cargo test                          # server and client; DATABASE_URL comes from .env
+docker compose -f compose.databases.yaml up -d --wait   # the other databases; README.md has their DATABASE_URL
 cargo test -- --ignored             # sign-in through the real Keycloak
 cargo test -p persuader-server-desktop      # needs the Tauri libraries on Linux
 cargo clippy --workspace --all-targets
@@ -52,8 +54,12 @@ cd web && pnpm typecheck && pnpm test && pnpm build
 - **Never change files in `core/` or `workbench/`.** Change them in their repositories, then move the submodule.
 - Several servers run at the same time: keep nothing in memory that another server needs. Changes to the schema
   are new files in `migrations/`; the previous version must be able to work with it while servers are updated.
-- The LanceDB files of a server are only a copy of the table `embeddings`. What a search finds is read from PostgreSQL,
-  so rights and deletions count at once. `Store::topics` alone decides who may read a topic.
+- The LanceDB files of a server are only a copy of the table `embeddings`. What a search finds is read from the shared
+  database, so rights and deletions count at once. `Store::topics` alone decides who may read a topic.
+- SQL has to work with every database: read the top of `src/db/mod.rs`, and run the tests with all four when you
+  change SQL or migrations. SQL Server allows only one path of `ON DELETE CASCADE` from one table to another.
+- A new migration is a file in `migrations/` and a line in `MIGRATIONS` (`src/db/migrate.rs`). Released ones never
+  change.
 - Interface: use Glut. A new component that is useful elsewhere goes into `packages/glut` of persuader-workbench,
   with stories. Texts are only in `web/src/locales/`, in both languages.
 - Secrets: tokens, codes and states are stored as hashes. Never log them. Profiles hold no API keys. No secret on

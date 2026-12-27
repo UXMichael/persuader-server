@@ -4,6 +4,7 @@
 use crate::{
     App,
     config::Options,
+    db::{Db, tests::ready},
     router,
     secret::challenge,
     store::{Account, Role, SessionKind, State, Store},
@@ -15,15 +16,15 @@ use axum::{
     routing::{get, post},
 };
 use serde_json::{Value, json};
-use sqlx::PgPool;
+
 use tower::ServiceExt;
 use uuid::Uuid;
 
-fn app(pool: &PgPool, arguments: &[&str]) -> App {
+fn app(db: &Db, arguments: &[&str]) -> App {
     let mut options = Options::for_test(&[&["--admins", "admin@example.com"], arguments].concat());
     options.github.client_secret = "github-secret".into();
     options.keycloak.client_secret = "persuader-dev-secret".into();
-    App::new(Store::from_pool(pool.clone()), options).unwrap()
+    App::new(Store::new(db.clone()), options).unwrap()
 }
 
 struct Answer {
@@ -89,9 +90,10 @@ async fn user(app: &App, name: &str, role: Role) -> (Uuid, String) {
     (user.id, format!("persuader_session={token}"))
 }
 
-#[sqlx::test]
-async fn providers_are_listed_and_nothing_else_without_sign_in(pool: PgPool) {
-    let app = app(&pool, &["--github-client-id", "id"]);
+#[tokio::test]
+async fn providers_are_listed_and_nothing_else_without_sign_in() {
+    let db = ready().await;
+    let app = app(&db, &["--github-client-id", "id"]);
     let info = read(&app, "/api/v1/info", "").await;
     let ready: Vec<_> =
         info.body["providers"].as_array().unwrap().iter().map(|p| (&p["id"], &p["ready"])).collect();
@@ -106,9 +108,10 @@ async fn providers_are_listed_and_nothing_else_without_sign_in(pool: PgPool) {
     assert_eq!(read(&app, "/health", "").await.status, StatusCode::OK);
 }
 
-#[sqlx::test]
-async fn a_new_user_waits_for_an_administrator(pool: PgPool) {
-    let app = app(&pool, &[]);
+#[tokio::test]
+async fn a_new_user_waits_for_an_administrator() {
+    let db = ready().await;
+    let app = app(&db, &[]);
     let new = app.store.sign_in(&account("eve"), false).await.unwrap();
     let (token, _) = app.store.create_session(new.id, SessionKind::Web, "Test").await.unwrap();
     let eve = format!("persuader_session={token}");
@@ -137,9 +140,10 @@ async fn a_new_user_waits_for_an_administrator(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
-async fn profiles_belong_to_their_user(pool: PgPool) {
-    let app = app(&pool, &[]);
+#[tokio::test]
+async fn profiles_belong_to_their_user() {
+    let db = ready().await;
+    let app = app(&db, &[]);
     let (_, ann) = user(&app, "ann", Role::User).await;
     let (bob_id, bob) = user(&app, "bob", Role::User).await;
     let (_, admin) = user(&app, "ada", Role::Admin).await;
@@ -172,9 +176,10 @@ async fn profiles_belong_to_their_user(pool: PgPool) {
     assert_eq!(send(&app, Method::DELETE, &path, &bob, Value::Null).await.status, StatusCode::NO_CONTENT);
 }
 
-#[sqlx::test]
-async fn other_sites_cannot_use_the_cookie(pool: PgPool) {
-    let app = app(&pool, &[]);
+#[tokio::test]
+async fn other_sites_cannot_use_the_cookie() {
+    let db = ready().await;
+    let app = app(&db, &[]);
     let (_, ann) = user(&app, "ann", Role::User).await;
     let request = Request::builder()
         .method(Method::DELETE)
@@ -190,9 +195,10 @@ async fn other_sites_cannot_use_the_cookie(pool: PgPool) {
     assert_eq!(read(&app, "/api/v1/me", &ann).await.status, StatusCode::UNAUTHORIZED);
 }
 
-#[sqlx::test]
-async fn a_tool_exchanges_a_code_for_a_token_on_another_server(pool: PgPool) {
-    let (first, second) = (app(&pool, &[]), app(&pool, &[]));
+#[tokio::test]
+async fn a_tool_exchanges_a_code_for_a_token_on_another_server() {
+    let db = ready().await;
+    let (first, second) = (app(&db, &[]), app(&db, &[]));
     let (_, ann) = user(&first, "ann", Role::User).await;
     let verifier = "v".repeat(43);
     let grant = json!({ "name": "persuader CLI", "challenge": challenge(&verifier) });
@@ -261,11 +267,12 @@ async fn start(app: &App, path: &str) -> (String, String) {
     (state, answer.cookies())
 }
 
-#[sqlx::test]
-async fn github_signs_in_and_makes_the_configured_admin_one(pool: PgPool) {
+#[tokio::test]
+async fn github_signs_in_and_makes_the_configured_admin_one() {
+    let db = ready().await;
     let url = fake_github(true).await;
     let arguments = ["--github-url", &url, "--github-client-id", "id"];
-    let (first, second) = (app(&pool, &arguments), app(&pool, &arguments));
+    let (first, second) = (app(&db, &arguments), app(&db, &arguments));
     let (state, cookie) = start(&first, "/auth/login/github?return_to=/users").await;
     let callback = format!("/auth/callback/github?code=good&state={state}");
 
@@ -291,20 +298,22 @@ async fn github_signs_in_and_makes_the_configured_admin_one(pool: PgPool) {
     assert_eq!(first.store.users().await.unwrap().len(), 1);
 }
 
-#[sqlx::test]
-async fn an_unconfirmed_address_makes_nobody_an_admin(pool: PgPool) {
+#[tokio::test]
+async fn an_unconfirmed_address_makes_nobody_an_admin() {
+    let db = ready().await;
     let url = fake_github(false).await;
-    let app = app(&pool, &["--github-url", &url, "--github-client-id", "id"]);
+    let app = app(&db, &["--github-url", &url, "--github-client-id", "id"]);
     let (state, cookie) = start(&app, "/auth/login/github").await;
     let done = read(&app, &format!("/auth/callback/github?code=good&state={state}"), &cookie).await;
     let me = read(&app, "/api/v1/me", &done.cookies()).await.body;
     assert_eq!((&me["role"], &me["state"], &me["email"]), (&json!("user"), &json!("pending"), &Value::Null));
 }
 
-#[sqlx::test]
-async fn another_account_is_connected_to_the_signed_in_user(pool: PgPool) {
+#[tokio::test]
+async fn another_account_is_connected_to_the_signed_in_user() {
+    let db = ready().await;
     let url = fake_github(true).await;
-    let app = app(&pool, &["--github-url", &url, "--github-client-id", "id"]);
+    let app = app(&db, &["--github-url", &url, "--github-client-id", "id"]);
     let link = async |session: &str| {
         let answer = send(&app, Method::POST, "/api/v1/me/identities/github", session, Value::Null).await;
         let url = url::Url::parse(answer.body["url"].as_str().unwrap()).unwrap();
@@ -335,10 +344,11 @@ async fn another_account_is_connected_to_the_signed_in_user(pool: PgPool) {
 }
 
 /// The whole way through the Keycloak of compose.yaml: `cargo test -- --ignored live_keycloak`.
-#[sqlx::test]
+#[tokio::test]
 #[ignore = "needs the Keycloak of compose.yaml"]
-async fn live_keycloak_signs_in(pool: PgPool) {
-    let app = app(&pool, &["--keycloak", "true", "--keycloak-client-id", "persuader-server"]);
+async fn live_keycloak_signs_in() {
+    let db = ready().await;
+    let app = app(&db, &["--keycloak", "true", "--keycloak-client-id", "persuader-server"]);
     let browser = reqwest::Client::builder()
         .cookie_store(true)
         .redirect(reqwest::redirect::Policy::none())
@@ -401,9 +411,10 @@ async fn search(app: &App, credential: &str, topics: Value, query: &str) -> Vec<
     passages.iter().map(|passage| passage["document"].as_str().unwrap().to_owned()).collect()
 }
 
-#[sqlx::test]
-async fn topics_are_searched_separately_and_by_those_who_may(pool: PgPool) {
-    let app = app(&pool, &[]);
+#[tokio::test]
+async fn topics_are_searched_separately_and_by_those_who_may() {
+    let db = ready().await;
+    let app = app(&db, &[]);
     let (_, admin) = user(&app, "ada", Role::Admin).await;
     let (ann_id, ann) = user(&app, "ann", Role::User).await;
     let (_, bob) = user(&app, "bob", Role::User).await;
@@ -470,9 +481,10 @@ async fn topics_are_searched_separately_and_by_those_who_may(pool: PgPool) {
     assert_eq!(read(&app, &documents, &ann).await.status, StatusCode::NOT_FOUND);
 }
 
-#[sqlx::test]
-async fn the_teams_of_a_project_read_its_topics(pool: PgPool) {
-    let app = app(&pool, &[]);
+#[tokio::test]
+async fn the_teams_of_a_project_read_its_topics() {
+    let db = ready().await;
+    let app = app(&db, &[]);
     let (_, admin) = user(&app, "ada", Role::Admin).await;
     let (lea_id, lea) = user(&app, "lea", Role::User).await;
     let team = create(&app, "/api/v1/teams", &admin, json!({ "name": "Web" })).await;
@@ -496,9 +508,10 @@ async fn the_teams_of_a_project_read_its_topics(pool: PgPool) {
     assert_eq!(status(&app, Method::GET, &documents, &lea, Value::Null).await, 404);
 }
 
-#[sqlx::test]
-async fn a_topic_is_saved_over_the_version_it_was_opened_with(pool: PgPool) {
-    let app = app(&pool, &[]);
+#[tokio::test]
+async fn a_topic_is_saved_over_the_version_it_was_opened_with() {
+    let db = ready().await;
+    let app = app(&db, &[]);
     let (_, admin) = user(&app, "ada", Role::Admin).await;
     let path = format!("{TOPICS}/{}", new_topic(&app, &admin, "Tax", false).await);
     let change = |version: i64| json!({ "name": "Taxes", "everyone": true, "version": version });
@@ -512,8 +525,9 @@ async fn a_topic_is_saved_over_the_version_it_was_opened_with(pool: PgPool) {
     assert_eq!(read(&app, &path, &admin).await.status, StatusCode::NOT_FOUND);
 }
 
-#[sqlx::test]
-async fn servers_share_vectors_and_find_by_meaning(pool: PgPool) {
+#[tokio::test]
+async fn servers_share_vectors_and_find_by_meaning() {
+    let db = ready().await;
     let url = fake_model().await;
     let (dir, other_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let arguments = |url: &str, dir: &tempfile::TempDir| {
@@ -521,10 +535,10 @@ async fn servers_share_vectors_and_find_by_meaning(pool: PgPool) {
             .map(str::to_owned)
     };
     let first = arguments(&url, &dir);
-    let first = app(&pool, &first.each_ref().map(String::as_str));
+    let first = app(&db, &first.each_ref().map(String::as_str));
     // The second one cannot reach the model, so it can only have the vectors from the first.
     let second = arguments("http://127.0.0.1:1/v1", &other_dir);
-    let second = app(&pool, &second.each_ref().map(String::as_str));
+    let second = app(&db, &second.each_ref().map(String::as_str));
 
     let (_, admin) = user(&first, "ada", Role::Admin).await;
     let tax = new_topic(&first, &admin, "Tax", true).await;
@@ -539,7 +553,7 @@ async fn servers_share_vectors_and_find_by_meaning(pool: PgPool) {
         (state(&tax).await["failed"].clone(), state(&tax).await["embedded"].clone()),
         (json!(true), json!(false))
     );
-    sqlx::query("UPDATE embeddings SET claimed_until = now()").execute(&pool).await.unwrap();
+    db.execute("UPDATE embeddings SET claimed_until = {now}", vec![]).await.unwrap();
 
     first.knowledge.update().await.unwrap();
     assert_eq!(state(&tax).await["embedded"], true);
@@ -580,9 +594,10 @@ async fn status(app: &App, method: Method, path: &str, credential: &str, body: V
     send(app, method, path, credential, body).await.status.as_u16()
 }
 
-#[sqlx::test]
-async fn teams_decide_who_sees_and_manages_a_project(pool: PgPool) {
-    let app = app(&pool, &[]);
+#[tokio::test]
+async fn teams_decide_who_sees_and_manages_a_project() {
+    let db = ready().await;
+    let app = app(&db, &[]);
     let (_, admin) = user(&app, "ada", Role::Admin).await;
     let (lea_id, lea) = user(&app, "lea", Role::User).await;
     let (bob_id, bob) = user(&app, "bob", Role::User).await;
@@ -639,9 +654,10 @@ async fn teams_decide_who_sees_and_manages_a_project(pool: PgPool) {
     assert_eq!(status(&app, Method::GET, &board, &admin, Value::Null).await, 404);
 }
 
-#[sqlx::test]
-async fn members_work_on_a_board(pool: PgPool) {
-    let app = app(&pool, &[]);
+#[tokio::test]
+async fn members_work_on_a_board() {
+    let db = ready().await;
+    let app = app(&db, &[]);
     let (_, admin) = user(&app, "ada", Role::Admin).await;
     let (bob_id, bob) = user(&app, "bob", Role::User).await;
     let (eve_id, eve) = user(&app, "eve", Role::User).await;
@@ -709,9 +725,10 @@ async fn members_work_on_a_board(pool: PgPool) {
     assert_eq!(read(&app, &comments, &admin).await.body[0]["author"], Value::Null);
 }
 
-#[sqlx::test]
-async fn items_created_at_the_same_time_get_their_own_numbers(pool: PgPool) {
-    let app = app(&pool, &[]);
+#[tokio::test]
+async fn items_created_at_the_same_time_get_their_own_numbers() {
+    let db = ready().await;
+    let app = app(&db, &[]);
     let (_, admin) = user(&app, "ada", Role::Admin).await;
     let project = create(&app, "/api/v1/projects", &admin, json!({ "name": "Shop", "teams": [] })).await;
     let new = json!({ "name": "Sprint" });

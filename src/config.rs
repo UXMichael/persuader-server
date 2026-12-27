@@ -2,13 +2,16 @@
 
 use crate::auth::Provider;
 use anyhow::{Context, Result, ensure};
-use clap::{ArgAction, Args, Parser};
+use clap::{ArgAction, Args, Parser, Subcommand};
 use std::{net::SocketAddr, path::PathBuf};
 use url::Url;
 
 #[derive(Debug, Clone, Parser)]
 #[command(version, about)]
 pub struct Options {
+    #[command(subcommand)]
+    pub command: Option<Command>,
+
     /// Address and port to listen on.
     #[arg(long, env = "PERSUADER_SERVER_LISTEN", default_value = "127.0.0.1:8420")]
     pub listen: SocketAddr,
@@ -18,9 +21,16 @@ pub struct Options {
     #[arg(long, env = "PERSUADER_SERVER_PUBLIC_URL", default_value = "http://localhost:8420")]
     pub public_url: Url,
 
-    /// PostgreSQL database. Several servers with the same database act as one.
+    /// Database: `postgres://`, `mariadb://`, `mssql://` or `oracle://`, then `user:password@host:port/name`.
+    /// Several servers with the same database act as one.
     #[arg(long, env = "PERSUADER_SERVER_DATABASE_URL", hide_env_values = true)]
     pub database_url: String,
+
+    /// Bring the tables of the database up to date at the start. Without it the server does not start while they
+    /// are out of date; `persuader-server migrate` updates them then.
+    #[arg(long, env = "PERSUADER_SERVER_AUTO_MIGRATE", value_name = "BOOL", default_value_t = true,
+          action = ArgAction::Set)]
+    pub auto_migrate: bool,
 
     /// Directory with the built web interface.
     #[arg(long, env = "PERSUADER_SERVER_WEB_DIR", default_value = "web/dist")]
@@ -56,6 +66,17 @@ pub struct Options {
     pub google: Google,
     #[command(flatten)]
     pub keycloak: Keycloak,
+}
+
+/// What to do instead of running the server.
+#[derive(Debug, Clone, Subcommand)]
+pub enum Command {
+    /// Bring the tables of the database up to date.
+    Migrate {
+        /// Only say what would be done.
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 /// Declares the options of a provider: they differ only in their names and defaults.

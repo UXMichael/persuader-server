@@ -561,7 +561,7 @@ struct NewItem {
 
 #[derive(Serialize)]
 struct CreatedItem {
-    number: i32,
+    number: i64,
 }
 
 async fn create_item(
@@ -586,7 +586,7 @@ struct ItemChange {
 async fn update_item(
     State(app): State<App>,
     Active(caller): Active,
-    Path((id, number)): Path<(Uuid, i32)>,
+    Path((id, number)): Path<(Uuid, i64)>,
     Json(change): Json<ItemChange>,
 ) -> ApiResult<StatusCode> {
     let (_, open) = open_board(&app, &caller, id).await?;
@@ -602,13 +602,13 @@ async fn update_item(
 struct Move {
     lane: Lane,
     /// The item it goes in front of; without it to the end.
-    before: Option<i32>,
+    before: Option<i64>,
 }
 
 async fn move_item(
     State(app): State<App>,
     Active(caller): Active,
-    Path((id, number)): Path<(Uuid, i32)>,
+    Path((id, number)): Path<(Uuid, i64)>,
     Json(to): Json<Move>,
 ) -> ApiResult<StatusCode> {
     open_board(&app, &caller, id).await?;
@@ -619,7 +619,7 @@ async fn move_item(
 async fn delete_item(
     State(app): State<App>,
     Active(caller): Active,
-    Path((id, number)): Path<(Uuid, i32)>,
+    Path((id, number)): Path<(Uuid, i64)>,
 ) -> ApiResult<StatusCode> {
     open_board(&app, &caller, id).await?;
     app.store.delete_item(id, number).await?;
@@ -629,7 +629,7 @@ async fn delete_item(
 async fn comments(
     State(app): State<App>,
     Active(caller): Active,
-    Path((id, number)): Path<(Uuid, i32)>,
+    Path((id, number)): Path<(Uuid, i64)>,
 ) -> ApiResult<Json<Vec<Comment>>> {
     open_board(&app, &caller, id).await?;
     Ok(Json(app.store.comments(id, number).await?))
@@ -644,7 +644,7 @@ struct NewComment {
 async fn create_comment(
     State(app): State<App>,
     Active(caller): Active,
-    Path((id, number)): Path<(Uuid, i32)>,
+    Path((id, number)): Path<(Uuid, i64)>,
     Json(new): Json<NewComment>,
 ) -> ApiResult<StatusCode> {
     open_board(&app, &caller, id).await?;

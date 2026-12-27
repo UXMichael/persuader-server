@@ -22,7 +22,7 @@ pub fn passages(name: &str, content: &[u8]) -> ApiResult<Vec<Passage>> {
         // pdf-extract panics on some damaged files.
         let text = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(content));
         let Ok(Ok(text)) = text else { return Err(refuse("This PDF cannot be read.")) };
-        // PostgreSQL stores no NUL.
+        // Not every database stores a NUL.
         let mut passages = divide(&text.replace('\0', ""), name);
         passages.iter_mut().for_each(|passage| passage.line = 0);
         passages

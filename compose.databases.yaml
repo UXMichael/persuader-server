@@ -1,0 +1,53 @@
+# The other databases that the server works with, for tests: docker compose -f compose.databases.yaml up -d --wait
+# Everything listens on this computer only. The passwords are for tests, never use this setup in production.
+# SQL Server (Developer Edition) and Oracle (Free) have licenses of their own, which you accept by starting them.
+name: persuader-server-databases
+
+services:
+  mariadb:
+    image: mariadb:11.8
+    environment:
+      MARIADB_ROOT_PASSWORD: persuader
+      MARIADB_USER: persuader
+      MARIADB_PASSWORD: persuader
+      MARIADB_DATABASE: persuader
+    ports:
+      - "127.0.0.1:3307:3306"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: Persuader-1
+    ports:
+      - "127.0.0.1:1434:1433"
+    # Also creates the database, because the image has no option for it.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -b
+          -Q "IF db_id('persuader') IS NULL CREATE DATABASE persuader"
+      interval: 3s
+      timeout: 10s
+      retries: 60
+
+  oracle:
+    image: gvenzl/oracle-free:23-slim-faststart
+    environment:
+      ORACLE_PASSWORD: persuader
+      APP_USER: persuader
+      APP_USER_PASSWORD: persuader
+    ports:
+      - "127.0.0.1:1522:1521"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh"]
+      interval: 5s
+      timeout: 10s
+      retries: 60
