@@ -356,3 +356,166 @@ async fn live_keycloak_signs_in(pool: PgPool) {
     let me = read(&app, "/api/v1/me", &done.cookies()).await.body;
     assert_eq!((&me["role"], &me["name"]), (&json!("admin"), &json!("Ada Admin")));
 }
+
+/// A new entry; returns its id.
+async fn create(app: &App, path: &str, credential: &str, body: Value) -> String {
+    let answer = send(app, Method::POST, path, credential, body).await;
+    assert_eq!(answer.status, StatusCode::CREATED, "{path}: {}", answer.body);
+    answer.body["id"].as_str().unwrap_or_default().to_owned()
+}
+
+async fn status(app: &App, method: Method, path: &str, credential: &str, body: Value) -> u16 {
+    send(app, method, path, credential, body).await.status.as_u16()
+}
+
+#[sqlx::test]
+async fn teams_decide_who_sees_and_manages_a_project(pool: PgPool) {
+    let app = app(&pool, &[]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let (lea_id, lea) = user(&app, "lea", Role::User).await;
+    let (bob_id, bob) = user(&app, "bob", Role::User).await;
+    let (_, eve) = user(&app, "eve", Role::User).await;
+
+    // Only administrators create teams, and a lead takes over from there.
+    let new = json!({ "name": "Web" });
+    assert_eq!(status(&app, Method::POST, "/api/v1/teams", &lea, new.clone()).await, 403);
+    assert_eq!(status(&app, Method::GET, "/api/v1/directory", &lea, Value::Null).await, 403);
+    let web = create(&app, "/api/v1/teams", &admin, new).await;
+    let other = create(&app, "/api/v1/teams", &admin, json!({ "name": "Other" })).await;
+    let member = |user: Uuid| format!("/api/v1/teams/{web}/members/{user}");
+    assert_eq!(status(&app, Method::PUT, &member(lea_id), &admin, json!({ "role": "lead" })).await, 204);
+    assert_eq!(status(&app, Method::PUT, &member(bob_id), &eve, json!({ "role": "lead" })).await, 404);
+    assert_eq!(status(&app, Method::PUT, &member(bob_id), &lea, json!({ "role": "member" })).await, 204);
+    assert_eq!(status(&app, Method::PUT, &member(bob_id), &bob, json!({ "role": "lead" })).await, 403);
+    assert_eq!(status(&app, Method::GET, "/api/v1/directory", &lea, Value::Null).await, 200);
+    let waiting = app.store.sign_in(&account("new"), false).await.unwrap().id;
+    assert_eq!(status(&app, Method::PUT, &member(waiting), &lea, json!({ "role": "member" })).await, 404);
+    let teams = read(&app, "/api/v1/teams", &bob).await.body;
+    assert_eq!((teams.as_array().unwrap().len(), &teams[0]["manage"]), (1, &json!(false)));
+    assert_eq!(teams[0]["members"][0]["name"], "lea");
+
+    // A lead cannot create a project without the own team.
+    let project = |teams: &[&String]| json!({ "name": "Shop", "teams": teams });
+    assert_eq!(status(&app, Method::POST, "/api/v1/projects", &bob, project(&[&web])).await, 403);
+    assert_eq!(status(&app, Method::POST, "/api/v1/projects", &lea, project(&[&other])).await, 422);
+    let shop = create(&app, "/api/v1/projects", &lea, project(&[&web, &other])).await;
+    let path = format!("/api/v1/projects/{shop}");
+    assert_eq!(status(&app, Method::GET, &path, &eve, Value::Null).await, 404);
+    assert_eq!(read(&app, "/api/v1/projects", &eve).await.body, json!([]));
+    let seen = read(&app, &path, &bob).await.body;
+    assert_eq!((&seen["manage"], seen["teams"].as_array().unwrap().len()), (&json!(false), 2));
+
+    let boards = format!("{path}/boards");
+    let new = json!({ "name": "Sprint", "team_id": other });
+    assert_eq!(status(&app, Method::POST, &boards, &bob, new.clone()).await, 403);
+    let board = format!("/api/v1/boards/{}", create(&app, &boards, &lea, new).await);
+    assert_eq!(status(&app, Method::GET, &board, &eve, Value::Null).await, 404);
+    assert_eq!(status(&app, Method::DELETE, &board, &bob, Value::Null).await, 403);
+
+    // A team that leaves the project leaves its boards, too.
+    let change = |version: i64| json!({ "name": "Shop", "teams": [web], "version": version });
+    assert_eq!(status(&app, Method::PUT, &path, &lea, change(1)).await, 204);
+    assert_eq!(status(&app, Method::PUT, &path, &lea, change(1)).await, 409);
+    assert_eq!(read(&app, &board, &bob).await.body["team_id"], Value::Null);
+    let foreign = json!({ "name": "Sprint", "team_id": other, "version": 1 });
+    assert_eq!(status(&app, Method::PUT, &board, &lea, foreign).await, 422);
+
+    assert_eq!(status(&app, Method::DELETE, &path, &lea, Value::Null).await, 403);
+    assert_eq!(status(&app, Method::DELETE, &format!("/api/v1/teams/{web}"), &admin, Value::Null).await, 204);
+    assert_eq!(status(&app, Method::GET, &board, &bob, Value::Null).await, 404);
+    assert_eq!(status(&app, Method::DELETE, &path, &admin, Value::Null).await, 204);
+    assert_eq!(status(&app, Method::GET, &board, &admin, Value::Null).await, 404);
+}
+
+#[sqlx::test]
+async fn members_work_on_a_board(pool: PgPool) {
+    let app = app(&pool, &[]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let (bob_id, bob) = user(&app, "bob", Role::User).await;
+    let (eve_id, eve) = user(&app, "eve", Role::User).await;
+    let team = create(&app, "/api/v1/teams", &admin, json!({ "name": "Web" })).await;
+    let member = format!("/api/v1/teams/{team}/members/{bob_id}");
+    send(&app, Method::PUT, &member, &admin, json!({ "role": "member" })).await;
+    let project = create(&app, "/api/v1/projects", &admin, json!({ "name": "Shop", "teams": [team] })).await;
+    let new = json!({ "name": "Sprint", "team_id": team });
+    let board = create(&app, &format!("/api/v1/projects/{project}/boards"), &admin, new).await;
+    let board = format!("/api/v1/boards/{board}");
+    let items = format!("{board}/items");
+
+    let draft = |title: &str| json!({ "kind": "task", "title": title, "lane": "backlog" });
+    for title in ["one", "two", "three"] {
+        create(&app, &items, &bob, draft(title)).await;
+    }
+    assert_eq!(status(&app, Method::POST, &items, &bob, draft(" ")).await, 422);
+    assert_eq!(status(&app, Method::POST, &items, &eve, draft("four")).await, 404);
+
+    let lanes = async || {
+        let items = read(&app, &board, &bob).await.body["items"].take();
+        let of = |lane: &str| {
+            let items = items.as_array().unwrap().iter().filter(|item| item["lane"] == lane);
+            items.map(|item| item["number"].as_i64().unwrap()).collect::<Vec<_>>()
+        };
+        (of("backlog"), of("ready"))
+    };
+    let shift = async |number: i32, lane: &str, before: Option<i32>| {
+        let to = json!({ "lane": lane, "before": before });
+        status(&app, Method::POST, &format!("{items}/{number}/move"), &bob, to).await
+    };
+    assert_eq!(shift(3, "backlog", Some(1)).await, 204);
+    assert_eq!(lanes().await, (vec![3, 1, 2], vec![]));
+    assert_eq!(shift(3, "backlog", Some(2)).await, 204);
+    assert_eq!(lanes().await, (vec![1, 3, 2], vec![]));
+    // An item that is not in the lane is no place.
+    assert_eq!((shift(2, "ready", None).await, shift(1, "ready", Some(3)).await), (204, 204));
+    assert_eq!(shift(3, "ready", Some(1)).await, 204);
+    assert_eq!(lanes().await, (vec![], vec![2, 3, 1]));
+    assert_eq!(shift(9, "ready", None).await, 404);
+
+    let first = format!("{items}/1");
+    let change = |assignee: Uuid, version: i64| json!({ "kind": "bug", "title": "one", "assignee_id": assignee, "version": version });
+    assert_eq!(status(&app, Method::PUT, &first, &bob, change(eve_id, 1)).await, 422);
+    assert_eq!(status(&app, Method::PUT, &first, &bob, change(bob_id, 1)).await, 204);
+    assert_eq!(status(&app, Method::PUT, &first, &bob, change(bob_id, 1)).await, 409);
+    let comments = format!("{first}/comments");
+    assert_eq!(status(&app, Method::POST, &comments, &bob, json!({ "text": " " })).await, 400);
+    assert_eq!(status(&app, Method::POST, &comments, &eve, json!({ "text": "hi" })).await, 404);
+    assert_eq!(status(&app, Method::POST, &comments, &bob, json!({ "text": "hi" })).await, 201);
+
+    // Numbers are not used again.
+    assert_eq!(status(&app, Method::DELETE, &format!("{items}/3"), &bob, Value::Null).await, 204);
+    assert_eq!(send(&app, Method::POST, &items, &bob, draft("four")).await.body["number"], 4);
+
+    // Whoever leaves the team keeps their work until somebody else takes it.
+    send(&app, Method::DELETE, &member, &admin, Value::Null).await;
+    assert_eq!(status(&app, Method::GET, &board, &bob, Value::Null).await, 404);
+    assert_eq!(status(&app, Method::PUT, &first, &admin, change(bob_id, 2)).await, 204);
+    // The work of a deleted user stays.
+    app.store.delete_user(bob_id).await.unwrap();
+    let left = read(&app, &board, &admin).await.body["items"].take();
+    let left = left.as_array().unwrap().iter().find(|item| item["number"] == 1).unwrap();
+    assert_eq!((&left["assignee"], &left["comments"]), (&Value::Null, &json!(1)));
+    assert_eq!(read(&app, &comments, &admin).await.body[0]["author"], Value::Null);
+}
+
+#[sqlx::test]
+async fn items_created_at_the_same_time_get_their_own_numbers(pool: PgPool) {
+    let app = app(&pool, &[]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let project = create(&app, "/api/v1/projects", &admin, json!({ "name": "Shop", "teams": [] })).await;
+    let new = json!({ "name": "Sprint" });
+    let board = create(&app, &format!("/api/v1/projects/{project}/boards"), &admin, new).await;
+    let items = format!("/api/v1/boards/{board}/items");
+    let tasks: Vec<_> = (0..8)
+        .map(|_| {
+            let (app, items, admin) = (app.clone(), items.clone(), admin.clone());
+            let draft = json!({ "kind": "task", "title": "x", "lane": "ready" });
+            tokio::spawn(async move { send(&app, Method::POST, &items, &admin, draft).await.body })
+        })
+        .collect();
+    let mut numbers = Vec::new();
+    for task in tasks {
+        numbers.push(task.await.unwrap()["number"].as_i64().unwrap());
+    }
+    numbers.sort();
+    assert_eq!(numbers, (1..=8).collect::<Vec<_>>());
+}

@@ -1,0 +1,645 @@
+//! Projects with their teams and Kanban boards.
+//!
+//! Administrators may do everything. The members of a team see its projects and work on all their boards.
+//! Leads also manage the members of their team, its projects and their boards. Who may not see something does
+//! not learn that it exists.
+
+use crate::{
+    App,
+    auth::{Active, Admin, Caller},
+    error::{ApiError, ApiResult, Issue},
+    profiles::check_names,
+    store::{
+        Board, Comment, ItemDraft, Lane, Member, Named, Person, Project, Role, Team, TeamRole, WorkItem,
+    },
+};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::{get, post, put},
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
+
+const MAX_TITLE: usize = 200;
+/// As in the crate persuader-boards.
+const MAX_TEXT: usize = 20_000;
+
+pub fn router() -> Router<App> {
+    Router::new()
+        .route("/api/v1/directory", get(directory))
+        .route("/api/v1/teams", get(teams).post(create_team))
+        .route("/api/v1/teams/{id}", put(update_team).delete(delete_team))
+        .route("/api/v1/teams/{id}/members/{user}", put(set_member).delete(remove_member))
+        .route("/api/v1/projects", get(projects).post(create_project))
+        .route("/api/v1/projects/{id}", get(project).put(update_project).delete(delete_project))
+        .route("/api/v1/projects/{id}/boards", post(create_board))
+        .route("/api/v1/boards/{id}", get(board).put(update_board).delete(delete_board))
+        .route("/api/v1/boards/{id}/items", post(create_item))
+        .route("/api/v1/boards/{id}/items/{number}", put(update_item).delete(delete_item))
+        .route("/api/v1/boards/{id}/items/{number}/move", post(move_item))
+        .route("/api/v1/boards/{id}/items/{number}/comments", get(comments).post(create_comment))
+}
+
+/// What a caller may do, by their role and their teams.
+struct Rights {
+    admin: bool,
+    roles: HashMap<Uuid, TeamRole>,
+}
+
+impl Rights {
+    async fn of(app: &App, caller: &Caller) -> ApiResult<Self> {
+        Ok(Self { admin: caller.user.role == Role::Admin, roles: app.store.roles(caller.user.id).await? })
+    }
+
+    fn leads(&self, team: Uuid) -> bool {
+        self.admin || self.roles.get(&team) == Some(&TeamRole::Lead)
+    }
+
+    fn leads_any(&self) -> bool {
+        self.admin || self.roles.values().any(|role| *role == TeamRole::Lead)
+    }
+
+    fn sees_team(&self, team: Uuid) -> bool {
+        self.admin || self.roles.contains_key(&team)
+    }
+
+    /// Of a project with these teams.
+    fn sees(&self, teams: &[Uuid]) -> bool {
+        self.admin || teams.iter().any(|team| self.roles.contains_key(team))
+    }
+
+    fn manages(&self, teams: &[Uuid]) -> bool {
+        self.admin || teams.iter().any(|team| self.leads(*team))
+    }
+}
+
+fn allowed(yes: bool) -> ApiResult<()> {
+    if yes { Ok(()) } else { Err(ApiError::Forbidden) }
+}
+
+#[derive(Serialize)]
+struct Directory {
+    people: Vec<Person>,
+    teams: Vec<Named>,
+}
+
+/// Whom leads can add to a team, and which teams to a project.
+async fn directory(State(app): State<App>, Active(caller): Active) -> ApiResult<Json<Directory>> {
+    allowed(Rights::of(&app, &caller).await?.leads_any())?;
+    let teams = app.store.teams().await?;
+    Ok(Json(Directory {
+        people: app.store.active_people().await?,
+        teams: teams.into_iter().map(|Team { id, name, .. }| Named { id, name }).collect(),
+    }))
+}
+
+// Teams
+
+#[derive(Serialize)]
+struct TeamView {
+    #[serde(flatten)]
+    team: Team,
+    members: Vec<Member>,
+    /// Whether the caller may change it.
+    manage: bool,
+}
+
+async fn teams(State(app): State<App>, Active(caller): Active) -> ApiResult<Json<Vec<TeamView>>> {
+    let rights = Rights::of(&app, &caller).await?;
+    let mut members = members_by_team(&app).await?;
+    let teams = app.store.teams().await?.into_iter().filter(|team| rights.sees_team(team.id));
+    let views = teams.map(|team| TeamView {
+        members: members.remove(&team.id).unwrap_or_default(),
+        manage: rights.leads(team.id),
+        team,
+    });
+    Ok(Json(views.collect()))
+}
+
+async fn members_by_team(app: &App) -> ApiResult<HashMap<Uuid, Vec<Member>>> {
+    let mut teams: HashMap<_, Vec<_>> = HashMap::new();
+    for member in app.store.members().await? {
+        teams.entry(member.team_id).or_default().push(member);
+    }
+    Ok(teams)
+}
+
+#[derive(Serialize)]
+struct Created {
+    id: Uuid,
+}
+
+fn created(id: Uuid) -> (StatusCode, Json<Created>) {
+    (StatusCode::CREATED, Json(Created { id }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewTeam {
+    name: String,
+    #[serde(default)]
+    description: String,
+}
+
+async fn create_team(
+    State(app): State<App>,
+    _: Admin,
+    Json(new): Json<NewTeam>,
+) -> ApiResult<(StatusCode, Json<Created>)> {
+    let (name, description) = (new.name.trim(), new.description.trim());
+    invalid(check_names(name, description))?;
+    Ok(created(app.store.create_team(name, description).await?))
+}
+
+/// A team that the caller manages.
+async fn managed_team(app: &App, caller: &Caller, id: Uuid) -> ApiResult<()> {
+    let rights = Rights::of(app, caller).await?;
+    if !rights.sees_team(id) {
+        return Err(ApiError::NotFound);
+    }
+    allowed(rights.leads(id))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TeamChange {
+    name: String,
+    #[serde(default)]
+    description: String,
+    version: i64,
+}
+
+async fn update_team(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path(id): Path<Uuid>,
+    Json(change): Json<TeamChange>,
+) -> ApiResult<StatusCode> {
+    managed_team(&app, &caller, id).await?;
+    let (name, description) = (change.name.trim(), change.description.trim());
+    invalid(check_names(name, description))?;
+    app.store.update_team(id, change.version, name, description).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_team(State(app): State<App>, _: Admin, Path(id): Path<Uuid>) -> ApiResult<StatusCode> {
+    app.store.delete_team(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Membership {
+    role: TeamRole,
+}
+
+async fn set_member(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path((team, user)): Path<(Uuid, Uuid)>,
+    Json(membership): Json<Membership>,
+) -> ApiResult<StatusCode> {
+    managed_team(&app, &caller, team).await?;
+    app.store.set_member(team, user, membership.role).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_member(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path((team, user)): Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    managed_team(&app, &caller, team).await?;
+    app.store.remove_member(team, user).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// Projects
+
+/// A project that the caller may see.
+struct OpenProject {
+    project: Project,
+    teams: Vec<Uuid>,
+    manage: bool,
+    admin: bool,
+}
+
+async fn open_project(app: &App, caller: &Caller, id: Uuid) -> ApiResult<OpenProject> {
+    let project = app.store.project(id).await?.ok_or(ApiError::NotFound)?;
+    let teams = teams_by_project(app).await?.remove(&id).unwrap_or_default();
+    let rights = Rights::of(app, caller).await?;
+    if !rights.sees(&teams) {
+        return Err(ApiError::NotFound);
+    }
+    Ok(OpenProject { manage: rights.manages(&teams), admin: rights.admin, project, teams })
+}
+
+async fn teams_by_project(app: &App) -> ApiResult<HashMap<Uuid, Vec<Uuid>>> {
+    let mut projects: HashMap<_, Vec<_>> = HashMap::new();
+    for (project, team) in app.store.project_teams().await? {
+        projects.entry(project).or_default().push(team);
+    }
+    Ok(projects)
+}
+
+#[derive(Serialize)]
+struct ProjectTeam {
+    id: Uuid,
+    name: String,
+    members: Vec<Member>,
+}
+
+#[derive(Serialize)]
+struct BoardSummary {
+    #[serde(flatten)]
+    board: Board,
+    /// Work items that are not done.
+    open: i64,
+    done: i64,
+}
+
+#[derive(Serialize)]
+struct ProjectView {
+    #[serde(flatten)]
+    project: Project,
+    teams: Vec<ProjectTeam>,
+    boards: Vec<BoardSummary>,
+    /// Whether the caller may change it and its boards.
+    manage: bool,
+    /// Only administrators may delete it.
+    can_delete: bool,
+}
+
+async fn project_views(app: &App, projects: Vec<OpenProject>) -> ApiResult<Vec<ProjectView>> {
+    let members = members_by_team(app).await?;
+    let teams = app.store.teams().await?;
+    let mut counts: HashMap<Uuid, (i64, i64)> = HashMap::new();
+    for count in app.store.lane_counts().await? {
+        let (open, done) = counts.entry(count.board_id).or_default();
+        *(if count.lane == Lane::Done { done } else { open }) += count.items;
+    }
+    let mut boards: HashMap<Uuid, Vec<BoardSummary>> = HashMap::new();
+    for board in app.store.boards().await? {
+        let (open, done) = counts.get(&board.id).copied().unwrap_or_default();
+        boards.entry(board.project_id).or_default().push(BoardSummary { board, open, done });
+    }
+    let views = projects.into_iter().map(|open| ProjectView {
+        teams: teams
+            .iter()
+            .filter(|team| open.teams.contains(&team.id))
+            .map(|team| ProjectTeam {
+                id: team.id,
+                name: team.name.clone(),
+                members: members.get(&team.id).cloned().unwrap_or_default(),
+            })
+            .collect(),
+        boards: boards.remove(&open.project.id).unwrap_or_default(),
+        manage: open.manage,
+        can_delete: open.admin,
+        project: open.project,
+    });
+    Ok(views.collect())
+}
+
+async fn projects(State(app): State<App>, Active(caller): Active) -> ApiResult<Json<Vec<ProjectView>>> {
+    let rights = Rights::of(&app, &caller).await?;
+    let mut teams = teams_by_project(&app).await?;
+    let mut open = Vec::new();
+    for project in app.store.projects().await? {
+        let teams = teams.remove(&project.id).unwrap_or_default();
+        if rights.sees(&teams) {
+            open.push(OpenProject { manage: rights.manages(&teams), admin: rights.admin, project, teams });
+        }
+    }
+    Ok(Json(project_views(&app, open).await?))
+}
+
+async fn project(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<ProjectView>> {
+    let open = open_project(&app, &caller, id).await?;
+    let view = project_views(&app, vec![open]).await?.pop().ok_or(ApiError::NotFound)?;
+    Ok(Json(view))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewProject {
+    name: String,
+    #[serde(default)]
+    description: String,
+    teams: HashSet<Uuid>,
+}
+
+/// Leads need a team of their own in the project, or they would lose it.
+fn check_teams(rights: &Rights, teams: HashSet<Uuid>) -> ApiResult<Vec<Uuid>> {
+    let teams: Vec<_> = teams.into_iter().collect();
+    if rights.manages(&teams) {
+        return Ok(teams);
+    }
+    Err(ApiError::Invalid(vec![Issue {
+        path: "teams".into(),
+        message: "One of the teams must be one that you lead.".into(),
+    }]))
+}
+
+async fn create_project(
+    State(app): State<App>,
+    Active(caller): Active,
+    Json(new): Json<NewProject>,
+) -> ApiResult<(StatusCode, Json<Created>)> {
+    let rights = Rights::of(&app, &caller).await?;
+    allowed(rights.leads_any())?;
+    let (name, description) = (new.name.trim(), new.description.trim());
+    invalid(check_names(name, description))?;
+    let teams = check_teams(&rights, new.teams)?;
+    Ok(created(app.store.create_project(name, description, &teams).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectChange {
+    name: String,
+    #[serde(default)]
+    description: String,
+    teams: HashSet<Uuid>,
+    version: i64,
+}
+
+async fn update_project(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path(id): Path<Uuid>,
+    Json(change): Json<ProjectChange>,
+) -> ApiResult<StatusCode> {
+    allowed(open_project(&app, &caller, id).await?.manage)?;
+    let (name, description) = (change.name.trim(), change.description.trim());
+    invalid(check_names(name, description))?;
+    let teams = check_teams(&Rights::of(&app, &caller).await?, change.teams)?;
+    app.store.update_project(id, change.version, name, description, &teams).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The project may belong to several teams, so no lead deletes it alone.
+async fn delete_project(State(app): State<App>, _: Admin, Path(id): Path<Uuid>) -> ApiResult<StatusCode> {
+    app.store.delete_project(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// Boards
+
+async fn open_board(app: &App, caller: &Caller, id: Uuid) -> ApiResult<(Board, OpenProject)> {
+    let board = app.store.board(id).await?.ok_or(ApiError::NotFound)?;
+    let project = open_project(app, caller, board.project_id).await?;
+    Ok((board, project))
+}
+
+#[derive(Serialize)]
+struct BoardView {
+    #[serde(flatten)]
+    board: Board,
+    project: Named,
+    /// The teams of the project with everybody who can get work.
+    teams: Vec<ProjectTeam>,
+    items: Vec<WorkItem>,
+    manage: bool,
+}
+
+async fn board_view(app: &App, board: Board, open: OpenProject) -> ApiResult<Json<BoardView>> {
+    let mut members = members_by_team(app).await?;
+    let teams = app.store.teams().await?.into_iter().filter(|team| open.teams.contains(&team.id));
+    Ok(Json(BoardView {
+        teams: teams
+            .map(|Team { id, name, .. }| ProjectTeam {
+                id,
+                name,
+                members: members.remove(&id).unwrap_or_default(),
+            })
+            .collect(),
+        items: app.store.items(board.id).await?,
+        project: Named { id: open.project.id, name: open.project.name },
+        manage: open.manage,
+        board,
+    }))
+}
+
+async fn board(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<BoardView>> {
+    let (board, open) = open_board(&app, &caller, id).await?;
+    board_view(&app, board, open).await
+}
+
+fn check_board(name: &str, team: Option<Uuid>, open: &OpenProject) -> ApiResult<()> {
+    allowed(open.manage)?;
+    let mut issues = check_names(name, "");
+    if team.is_some_and(|team| !open.teams.contains(&team)) {
+        issues.push(Issue { path: "team_id".into(), message: "The team is not in the project.".into() });
+    }
+    invalid(issues)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewBoard {
+    name: String,
+    team_id: Option<Uuid>,
+}
+
+async fn create_board(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path(project): Path<Uuid>,
+    Json(new): Json<NewBoard>,
+) -> ApiResult<(StatusCode, Json<Created>)> {
+    let open = open_project(&app, &caller, project).await?;
+    let name = new.name.trim();
+    check_board(name, new.team_id, &open)?;
+    Ok(created(app.store.create_board(project, name, new.team_id).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BoardChange {
+    name: String,
+    team_id: Option<Uuid>,
+    version: i64,
+}
+
+async fn update_board(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path(id): Path<Uuid>,
+    Json(change): Json<BoardChange>,
+) -> ApiResult<StatusCode> {
+    let (_, open) = open_board(&app, &caller, id).await?;
+    let name = change.name.trim();
+    check_board(name, change.team_id, &open)?;
+    app.store.update_board(id, change.version, name, change.team_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_board(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    let (_, open) = open_board(&app, &caller, id).await?;
+    allowed(open.manage)?;
+    app.store.delete_board(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// Work items
+
+/// Trims and checks a draft. `before` is who had the item: they may have left the team since.
+async fn check_item(
+    app: &App,
+    open: &OpenProject,
+    draft: ItemDraft,
+    before: Option<Uuid>,
+) -> ApiResult<ItemDraft> {
+    let title = draft.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let description = draft.description.trim().to_owned();
+    let mut issues = Vec::new();
+    if title.is_empty() || title.chars().count() > MAX_TITLE {
+        issues
+            .push(Issue { path: "title".into(), message: format!("Must have 1 to {MAX_TITLE} characters.") });
+    }
+    issues.extend(check_text("description", &description));
+    if let Some(assignee) = draft.assignee_id
+        && draft.assignee_id != before
+    {
+        let members = members_by_team(app).await?;
+        let mut people = open.teams.iter().filter_map(|team| members.get(team)).flatten();
+        if !people.any(|member| member.id == assignee && member.active) {
+            issues.push(Issue {
+                path: "assignee_id".into(),
+                message: "The user is in no team of the project.".into(),
+            });
+        }
+    }
+    invalid(issues)?;
+    Ok(ItemDraft { title, description, ..draft })
+}
+
+fn check_text(path: &str, text: &str) -> Option<Issue> {
+    (text.chars().count() > MAX_TEXT)
+        .then(|| Issue { path: path.into(), message: format!("Must have at most {MAX_TEXT} characters.") })
+}
+
+fn invalid(issues: Vec<Issue>) -> ApiResult<()> {
+    if issues.is_empty() { Ok(()) } else { Err(ApiError::Invalid(issues)) }
+}
+
+#[derive(Deserialize)]
+struct NewItem {
+    #[serde(flatten)]
+    draft: ItemDraft,
+    lane: Lane,
+}
+
+#[derive(Serialize)]
+struct CreatedItem {
+    number: i32,
+}
+
+async fn create_item(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path(id): Path<Uuid>,
+    Json(new): Json<NewItem>,
+) -> ApiResult<(StatusCode, Json<CreatedItem>)> {
+    let (_, open) = open_board(&app, &caller, id).await?;
+    let draft = check_item(&app, &open, new.draft, None).await?;
+    let number = app.store.create_item(id, caller.user.id, new.lane, &draft).await?;
+    Ok((StatusCode::CREATED, Json(CreatedItem { number })))
+}
+
+#[derive(Deserialize)]
+struct ItemChange {
+    #[serde(flatten)]
+    draft: ItemDraft,
+    version: i64,
+}
+
+async fn update_item(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path((id, number)): Path<(Uuid, i32)>,
+    Json(change): Json<ItemChange>,
+) -> ApiResult<StatusCode> {
+    let (_, open) = open_board(&app, &caller, id).await?;
+    let items = app.store.items(id).await?;
+    let item = items.iter().find(|item| item.number == number).ok_or(ApiError::NotFound)?;
+    let draft = check_item(&app, &open, change.draft, item.assignee_id).await?;
+    app.store.update_item(id, number, change.version, &draft).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Move {
+    lane: Lane,
+    /// The item it goes in front of; without it to the end.
+    before: Option<i32>,
+}
+
+async fn move_item(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path((id, number)): Path<(Uuid, i32)>,
+    Json(to): Json<Move>,
+) -> ApiResult<StatusCode> {
+    open_board(&app, &caller, id).await?;
+    app.store.move_item(id, number, to.lane, to.before).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_item(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path((id, number)): Path<(Uuid, i32)>,
+) -> ApiResult<StatusCode> {
+    open_board(&app, &caller, id).await?;
+    app.store.delete_item(id, number).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn comments(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path((id, number)): Path<(Uuid, i32)>,
+) -> ApiResult<Json<Vec<Comment>>> {
+    open_board(&app, &caller, id).await?;
+    Ok(Json(app.store.comments(id, number).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewComment {
+    text: String,
+}
+
+async fn create_comment(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path((id, number)): Path<(Uuid, i32)>,
+    Json(new): Json<NewComment>,
+) -> ApiResult<StatusCode> {
+    open_board(&app, &caller, id).await?;
+    let text = new.text.trim();
+    if text.is_empty() {
+        return Err(ApiError::BadRequest("The comment is empty."));
+    }
+    invalid(check_text("text", text).into_iter().collect())?;
+    app.store.create_comment(id, number, caller.user.id, text).await?;
+    Ok(StatusCode::CREATED)
+}

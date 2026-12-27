@@ -1,4 +1,8 @@
-//! Everything the server keeps, in PostgreSQL. All SQL is here.
+//! Everything the server keeps, in PostgreSQL. All SQL is here and in `store/`.
+
+mod projects;
+
+pub use projects::*;
 
 use crate::{
     error::{ApiError, ApiResult},
@@ -254,8 +258,13 @@ impl Store {
     }
 
     pub async fn delete_user(&self, id: Uuid) -> ApiResult<()> {
-        let result = sqlx::query("DELETE FROM users WHERE id = $1").bind(id).execute(&self.pool).await?;
-        found(result.rows_affected())
+        let mut transaction = self.pool.begin().await?;
+        projects::forget_user(&mut transaction, id).await?;
+        let result =
+            sqlx::query("DELETE FROM users WHERE id = $1").bind(id).execute(&mut *transaction).await?;
+        found(result.rows_affected())?;
+        transaction.commit().await?;
+        Ok(())
     }
 
     // Sessions
