@@ -1,4 +1,5 @@
 import { Badge, Button, LabelsProvider, NavBar, Notice, Panel, Select } from "@uxmichael/glut";
+import { areaOf, isWide, ProjectPages, ProjectsProvider, type ProjectsContext } from "@uxmichael/persuader-projects";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ApiFailure,
@@ -8,21 +9,20 @@ import {
   getInfo,
   getMe,
   isDesktop,
+  openLink,
+  projectsApi,
   signOut,
   type Info,
   type Me,
 } from "./api";
 import { asFailure, navigate, useAddress, useFailureText } from "./hooks";
-import { LANGUAGES, setLanguage, useTexts, type Language } from "./i18n";
+import { LANGUAGES, setLanguage, useLanguage, useTexts, type Language } from "./i18n";
 import { AccountPage } from "./pages/AccountPage";
-import { BoardPage } from "./pages/BoardPage";
 import { ConnectPage } from "./pages/ConnectPage";
 import { LoginPage } from "./pages/LoginPage";
 import { ProfilesPage } from "./pages/ProfilesPage";
-import { ProjectPage, ProjectsPage } from "./pages/ProjectsPage";
 import { ProvidersPage } from "./pages/ProvidersPage";
 import { ServerPage } from "./pages/ServerPage";
-import { TeamsPage } from "./pages/TeamsPage";
 import { UsersPage } from "./pages/UsersPage";
 
 type State =
@@ -77,12 +77,6 @@ export function App() {
   const labels = useMemo(
     () => ({
       drawer: { close: t("close") },
-      kanbanBoard: {
-        empty: t("boards.empty"),
-        keys: t("boards.keys"),
-        moved: (card: string, lane: string) => t("boards.moved", { card, lane }),
-      },
-      typeahead: { noMatch: t("noMatch"), more: (count: number) => t("moreMatches", { count }) },
     }),
     [t],
   );
@@ -158,13 +152,21 @@ interface SignedInProps {
 
 function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps) {
   const t = useTexts();
+  const language = useLanguage();
   const address = useAddress();
   const [, area = "", id] = address.pathname.split("/");
   const isAdmin = me.role === "admin";
   const isActive = me.state === "active";
 
+  const projectArea = areaOf(address.pathname);
+  const projects = useMemo<ProjectsContext>(
+    () => ({ api: projectsApi, me, language: language, navigate, openLink }),
+    [me, language],
+  );
+
   const items = [
     { value: "", label: t("nav.profiles") },
+    { value: "portfolios", label: t("nav.portfolios") },
     { value: "projects", label: t("nav.projects") },
     { value: "teams", label: t("nav.teams") },
     ...(isAdmin
@@ -179,9 +181,13 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
   const page = () => {
     if (!isActive) return <Waiting me={me} onRetry={onReload} />;
     if (area === "connect" && !isDesktop) return <ConnectPage me={me} parameters={address.searchParams} />;
-    if (area === "projects") return id ? <ProjectPage key={id} id={id} /> : <ProjectsPage me={me} />;
-    if (area === "boards" && id) return <BoardPage key={id} id={id} me={me} />;
-    if (area === "teams") return <TeamsPage me={me} />;
+    if (projectArea) {
+      return (
+        <ProjectsProvider value={projects}>
+          <ProjectPages path={address.pathname} />
+        </ProjectsProvider>
+      );
+    }
     if (area === "account") return <AccountPage me={me} providers={info.providers} />;
     if (area === "providers" && isAdmin) return <ProvidersPage />;
     if (area === "users" && isAdmin) {
@@ -199,7 +205,7 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
         brand={t("brand")}
         label={t("nav.label")}
         items={isActive ? items : []}
-        value={area === "connect" ? null : area === "boards" ? "projects" : area}
+        value={area === "connect" ? null : (projectArea ?? area)}
         onChange={(value) => navigate(`/${value}`)}
       >
         <div className="nav-end">
@@ -216,7 +222,7 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
           </Button>
         </div>
       </NavBar>
-      <main className={area === "boards" ? "page page--wide" : "page"}>
+      <main className={isWide(address.pathname) ? "page page--wide" : "page"}>
         {loginError && <LoginError reason={loginError} />}
         {page()}
         <p className="version muted">persuader-server {info.version}</p>

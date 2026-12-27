@@ -1,9 +1,10 @@
-# The web interface, the command line of Tauri for the desktop app, and the component library Glut from the
-# submodule workbench/.
+# The web interface, the command line of Tauri for the desktop app, and from the submodule workbench/ the component
+# library Glut and the pages for projects.
 packages:
   - web
   - desktop
   - workbench/packages/glut
+  - workbench/packages/projects
 # esbuild finds its binary without its install script.
 allowBuilds:
   esbuild: false

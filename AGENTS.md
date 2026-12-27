@@ -22,17 +22,20 @@ src/                  the server (axum)
   api.rs              JSON interface below /api/v1
   profiles.rs         checks a profile against the config schema of persuader
   projects.rs         teams, projects, boards and work items: who may see and change what (`Rights`)
+  pm2.rs              PM²: roles and their rights, statuses, phase gates, documents; no database
+  units.rs            requests for portfolios, programmes, roles, steps, documents and decisions
   db/                 one interface to PostgreSQL, MariaDB, SQL Server and Oracle; migrate.rs applies migrations/
   store.rs, store/    all SQL, written once for all databases
   tests.rs            whole requests, each test with a database of its own
 crates/persuader-client/
                       for every persuader tool: sign-in through the browser, `servers.json` with the tokens, requests
 desktop/              Tauri app: web/ in a window; its Rust side holds the token and sends the requests
-web/                  React interface for browser and desktop app; api.ts has all calls, locales/ all texts (DE, EN)
+web/                  React interface for browser and desktop app; api.ts has all calls, locales/ its texts (DE, EN).
+                      Portfolios, projects, teams and boards are pages of workbench/packages/projects
 docker/keycloak/      test realm, imported by compose.yaml
 docker/caddy/         HTTPS and a public address for tests, used by compose.public.yaml
 core/                 submodule persuader: config schema and crates/persuader-config
-workbench/            submodule persuader-workbench: the component library packages/glut
+workbench/            submodule persuader-workbench: the component library packages/glut and the pages packages/projects
 ```
 
 ## Commands
@@ -58,6 +61,11 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   change.
 - Interface: use Glut. A new component that is useful elsewhere goes into `packages/glut` of persuader-workbench,
   with stories. Texts are only in `web/src/locales/`, in both languages.
+- The pages for portfolios, projects, teams and boards belong to `packages/projects` of persuader-workbench, which
+  shows them, too. Change its `api.ts` together with the interface here, and keep the interface compatible: a
+  workbench can be older or newer than the server.
+- What a role may do is decided in `src/pm2.rs` only; the interface shows what the answers allow.
+- `units` has a row for a project or the organisation only once somebody needs it (`lock` in `src/store/units.rs`).
 - Secrets: tokens, codes and states are stored as hashes. Never log them. Profiles hold no API keys. No secret on
   the command line.
 - What `docker/caddy/Caddyfile` passes on is reachable from the internet: never the admin console, Mailpit or the

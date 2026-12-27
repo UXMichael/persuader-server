@@ -1,9 +1,8 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import * as api from "./api";
-import { moved } from "./pages/BoardPage";
 import { readRequest } from "./pages/ConnectPage";
 import { setLanguage } from "./i18n";
 import de from "./locales/de.json";
@@ -172,112 +171,25 @@ test("an address of a tool is checked", () => {
   for (const port of ["", "80", "99999", "5000@evil.example", "5000/x"]) expect(read(port), port).toBeNull();
 });
 
-const MEMBERS = [
-  { id: "1", name: "Ada", role: "lead", active: true },
-  { id: "2", name: "Bob", role: "member", active: true },
-];
-const ITEM = {
-  number: 1,
-  kind: "task",
-  title: "Export orders",
-  description: "",
-  lane: "backlog",
-  assignee_id: null,
-  assignee: null,
-  author: "Ada",
-  comments: 0,
-  version: 1,
-  created_at: DATE,
-  updated_at: DATE,
-};
-const BOARD = {
-  id: "b1",
-  project_id: "x1",
-  project: { id: "x1", name: "Shop" },
-  name: "Sprint",
-  team_id: "t1",
-  version: 1,
-  teams: [{ id: "t1", name: "Web", members: MEMBERS }],
-  items: [ITEM, { ...ITEM, number: 2, title: "Import orders", assignee_id: "1", assignee: "Ada" }],
-  manage: false,
-};
-
-test("a lead adds a member and is asked before giving up the lead", async () => {
-  fake.routes["GET /api/v1/me"] = () => ({ body: { ...ME, role: "user" } });
-  const team = { id: "t1", name: "Web", description: "", version: 1, members: MEMBERS, manage: true };
-  fake.routes["GET /api/v1/teams"] = () => ({ body: [team] });
-  fake.routes["GET /api/v1/directory"] = () => ({
-    body: {
-      people: [...MEMBERS, { id: "3", name: "Eve" }].map(({ id, name }) => ({ id, name, email: null })),
-      teams: [{ id: "t1", name: "Web" }],
-    },
-  });
-  fake.routes["PUT /api/v1/teams/t1/members/3"] = () => ({ status: 204 });
-  window.history.replaceState(null, "", "/teams");
-  render(<App />);
-  await user.click(await screen.findByLabelText("Add a member"));
-  expect(screen.queryByRole("option", { name: /Bob/ })).toBeNull();
-  await user.click(screen.getByRole("option", { name: /Eve/ }));
-  await waitFor(() => expect(fake.calls).toContainEqual(["PUT /api/v1/teams/t1/members/3", { role: "member" }]));
-
-  await user.selectOptions(screen.getByLabelText("Role of Ada"), "member");
-  expect(screen.getByText("Give up your own lead of “Web”?")).toBeTruthy();
-  expect(fake.calls.some(([key]) => key.endsWith("/members/1"))).toBe(false);
-  expect(screen.queryByRole("button", { name: "New team" })).toBeNull();
-});
-
-test("a new project belongs to the chosen teams", async () => {
+test("projects and their boards are pages of the shared package", async () => {
   fake.routes["GET /api/v1/projects"] = () => ({ body: [] });
   fake.routes["GET /api/v1/teams"] = () => ({ body: [] });
-  fake.routes["GET /api/v1/directory"] = () => ({ body: { people: [], teams: [{ id: "t1", name: "Web" }] } });
+  fake.routes["GET /api/v1/directory"] = () => ({ body: { people: [], teams: [{ id: "t1", name: "Web" }], units: [] } });
   fake.routes["POST /api/v1/projects"] = () => ({ status: 201, body: { id: "x1" } });
-  window.history.replaceState(null, "", "/projects");
   render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Projects" }));
   await user.click(await screen.findByRole("button", { name: "New project" }));
   await user.type(screen.getByLabelText("Name"), "Shop");
   await user.click(await screen.findByLabelText("Web"));
   await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(window.location.pathname).toBe("/projects/x1"));
-  expect(fake.calls).toContainEqual(["POST /api/v1/projects", { name: "Shop", description: "", teams: ["t1"] }]);
-});
-
-test("a work item is moved, and unsaved text is not lost", async () => {
-  fake.routes["GET /api/v1/boards/b1"] = () => ({ body: BOARD });
-  fake.routes["GET /api/v1/boards/b1/items/1/comments"] = () => ({ body: [] });
-  fake.routes["POST /api/v1/boards/b1/items/1/move"] = () => ({ status: 204 });
-  fake.routes["PUT /api/v1/boards/b1/items/1"] = () => ({ status: 409, body: { error: "outdated" } });
-  window.history.replaceState(null, "", "/boards/b1");
-  render(<App />);
-  const card = await screen.findByRole("button", { name: "Export orders" });
-  expect(screen.queryByRole("button", { name: "Board settings" })).toBeNull();
-  await user.click(card);
-  await user.selectOptions(screen.getByLabelText("Lane"), "ready");
-  const move = ["POST /api/v1/boards/b1/items/1/move", { lane: "ready", before: null }];
-  await waitFor(() => expect(fake.calls).toContainEqual(move));
-
-  await user.type(screen.getByLabelText("Title"), "!");
-  await user.selectOptions(screen.getByLabelText("Assigned to"), "2");
-  await user.click(screen.getByRole("button", { name: "Import orders" }));
-  await user.click(screen.getByRole("button", { name: "Keep editing" }));
-  await user.click(screen.getByRole("button", { name: "Save" }));
-  expect(await screen.findByText(/Somebody else changed the entry/)).toBeTruthy();
-  expect(screen.getByLabelText("Title")).toHaveProperty("value", "Export orders!");
   expect(fake.calls).toContainEqual([
-    "PUT /api/v1/boards/b1/items/1",
-    { kind: "task", title: "Export orders!", description: "", assignee_id: "2", version: 1 },
+    "POST /api/v1/projects",
+    { name: "Shop", description: "", parent_id: null, teams: ["t1"] },
   ]);
 
-  await user.click(screen.getByRole("button", { name: "Close" }));
-  await user.click(screen.getByRole("button", { name: "Discard" }));
-  await user.click(screen.getByLabelText("Only my items"));
-  expect(screen.queryByRole("button", { name: "Export orders" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Import orders" })).toBeTruthy();
-});
-
-test("a moved item goes where the server puts it", () => {
-  const items = [1, 2, 3].map((number) => ({ ...ITEM, number }) as api.WorkItem);
-  const numbers = (next: api.WorkItem[]) => next.map(({ number, lane }) => `${number} ${lane}`);
-  expect(numbers(moved(items, 3, "backlog", 1))).toEqual(["3 backlog", "1 backlog", "2 backlog"]);
-  // 1 is in another lane, so it is no place.
-  expect(numbers(moved(items, 2, "ready", 1))).toEqual(["1 backlog", "3 backlog", "2 ready"]);
+  // The language of the app counts there, too.
+  act(() => setLanguage("de"));
+  await user.click(screen.getByRole("button", { name: "Projekte" }));
+  expect(await screen.findByRole("button", { name: "Neues Projekt" })).toBeTruthy();
 });
