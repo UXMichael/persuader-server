@@ -11,11 +11,13 @@ use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     fs::File,
     io::{BufRead, BufReader, BufWriter, Write},
     path::Path,
     time::Duration,
 };
+use uuid::Uuid;
 
 const FORMAT: u32 = 1;
 const ORACLE_ATTEMPTS: u32 = 15;
@@ -94,7 +96,11 @@ async fn write_file(db: &Db, path: &Path, migrations: &[i64]) -> Result<u64> {
         let columns: Vec<_> = table.columns.iter().map(|(name, _)| name.clone()).collect();
         let sql = format!("SELECT {} FROM {}", columns.join(", "), table.name);
         line(&mut out, &Line::Table { name: table.name.clone(), columns })?;
-        for row in transaction.query(&sql, vec![]).await? {
+        let mut rows = transaction.query(&sql, vec![]).await?;
+        if let Some(parent) = &table.parent {
+            rows = parents_first(rows, |row| Ok((row.get("id")?, row.get(parent)?)))?;
+        }
+        for row in rows {
             let values = table.columns.iter().map(|(name, kind)| read(&row, name, kind));
             line(&mut out, &Line::Row(values.collect::<Result<_>>()?))?;
             count += 1;
@@ -105,6 +111,24 @@ async fn write_file(db: &Db, path: &Path, migrations: &[i64]) -> Result<u64> {
     let file = out.finish()?.into_inner().map_err(|error| error.into_error())?;
     file.sync_all()?;
     Ok(count)
+}
+
+/// The rows of a tree in an order in which each can be inserted. `ids` returns the id of a row and of its parent.
+fn parents_first<T>(rows: Vec<T>, ids: impl Fn(&T) -> Result<(Uuid, Option<Uuid>)>) -> Result<Vec<T>> {
+    let mut children: HashMap<Option<Uuid>, Vec<(Uuid, T)>> = HashMap::new();
+    let count = rows.len();
+    for row in rows {
+        let (id, parent) = ids(&row)?;
+        children.entry(parent).or_default().push((id, row));
+    }
+    let mut sorted = Vec::with_capacity(count);
+    let mut next = children.remove(&None).unwrap_or_default();
+    while let Some((id, row)) = next.pop() {
+        sorted.push(row);
+        next.extend(children.remove(&Some(id)).unwrap_or_default());
+    }
+    ensure!(sorted.len() == count, "a table has rows that are their own parents");
+    Ok(sorted)
 }
 
 fn line(out: &mut impl Write, value: &impl Serialize) -> Result<()> {
@@ -188,7 +212,7 @@ fn read(row: &Row, column: &str, kind: &str) -> Result<Value> {
         Ok(serde_json::to_value(value)?)
     }
     match kind {
-        "uuid" => json(row.get::<Option<uuid::Uuid>>(column)?),
+        "uuid" => json(row.get::<Option<Uuid>>(column)?),
         "time" => json(row.get::<Option<DateTime<Utc>>>(column)?),
         "bytes" | "hash" => json(row.get::<Option<Vec<u8>>>(column)?.map(|bytes| BASE64.encode(bytes))),
         "long" => json(row.get::<Option<i64>>(column)?),
@@ -208,7 +232,7 @@ fn parse(value: Value, kind: &str) -> Result<DbValue> {
         serde_json::from_value(value).context("the backup is damaged")
     }
     Ok(match kind {
-        "uuid" => of::<uuid::Uuid>(value)?.to_value(),
+        "uuid" => of::<Uuid>(value)?.to_value(),
         "time" => of::<DateTime<Utc>>(value)?.to_value(),
         "bytes" | "hash" => {
             let bytes = of::<String>(value)?.map(|text| BASE64.decode(text)).transpose();
@@ -233,6 +257,19 @@ mod tests {
         store::{Account, SessionKind, Store},
     };
     use serde_json::json;
+
+    #[test]
+    fn parents_come_before_their_children() {
+        let ids: Vec<_> = (0..4).map(|_| Uuid::new_v4()).collect();
+        let row = |id: usize, parent: Option<usize>| (ids[id], parent.map(|parent| ids[parent]));
+        let rows = vec![row(3, Some(2)), row(2, Some(0)), row(1, None), row(0, None)];
+        let sorted = parents_first(rows, |row| Ok(*row)).unwrap();
+        assert_eq!(sorted.len(), 4);
+        for (at, (_, parent)) in sorted.iter().enumerate() {
+            assert!(parent.is_none_or(|parent| sorted[..at].iter().any(|(id, _)| *id == parent)));
+        }
+        assert!(parents_first(vec![row(0, Some(1)), row(1, Some(0))], |row| Ok(*row)).is_err());
+    }
 
     #[tokio::test]
     async fn a_backup_restores_everything() {

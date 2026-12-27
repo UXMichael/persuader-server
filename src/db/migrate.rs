@@ -232,6 +232,8 @@ pub struct Table {
     pub name: String,
     /// The columns with the word for their type, see [`super::Kind::word`].
     pub columns: Vec<(String, String)>,
+    /// The column that names another row of the same table by its `id`, as in a tree.
+    pub parent: Option<String>,
 }
 
 /// The tables after the migrations that `wanted` names, in an order in which every table comes after those it
@@ -244,7 +246,10 @@ pub fn tables(wanted: impl Fn(i64) -> bool) -> Vec<Table> {
         let words: Vec<_> = statement.split_whitespace().collect();
         if let ["CREATE", "TABLE", name, ..] = words[..] {
             let columns = statement.lines().skip(1).filter_map(column).collect();
-            tables.push(Table { name: name.to_owned(), columns });
+            let reference = format!(" REFERENCES {name} (id)");
+            let parent = statement.lines().find(|line| line.contains(&reference)).and_then(column);
+            let parent = parent.map(|(column, _)| column);
+            tables.push(Table { name: name.to_owned(), columns, parent });
         } else if let ["ALTER", "TABLE", name, "ADD", ..] = words[..]
             && let Some(table) = tables.iter_mut().find(|table| table.name == name)
         {

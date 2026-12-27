@@ -59,6 +59,7 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   change SQL or migrations. SQL Server allows only one path of `ON DELETE CASCADE` from one table to another.
 - `backup.rs` reads tables and columns from the migrations: write each column as `name {type} ...` on a line of its
   own, new ones as `ALTER TABLE name ADD column {type}`. Migrations only add, and never fill a table with rows.
+  A table that refers to itself does so with one column, `name {uuid} REFERENCES table (id)`.
 - An update starts only on the computer of the server, never through the interface.
 - A release is a pushed tag `X.Y.Z` (no `v`) of the commit with that version in `Cargo.toml`. Do not rename the
   archives: servers that are installed look for these names.
