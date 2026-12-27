@@ -1,9 +1,8 @@
-import { Button, Field, Input, Notice, Panel, Segment, Textarea } from "@uxmichael/glut";
+import { Button, Field, Input, Notice, Panel, Textarea } from "@uxmichael/glut";
 import { useState, type FormEvent } from "react";
 import { createProfile, updateProfile, type ApiFailure, type Profile } from "../api";
 import { asFailure, useFailureText } from "../hooks";
 import { useTexts } from "../i18n";
-import { TEMPLATES, type Template } from "../templates";
 
 const format = (config: unknown) => JSON.stringify(config, null, 2);
 
@@ -17,7 +16,6 @@ export function ProfileEditor(props: {
   const { user, profile, onDone, onCancel } = props;
   const t = useTexts();
   const word = useFailureText();
-  const [template, setTemplate] = useState("empty");
   const [name, setName] = useState(profile?.name ?? "");
   const [description, setDescription] = useState(profile?.description ?? "");
   const [config, setConfig] = useState(format(profile?.config ?? {}));
@@ -25,14 +23,6 @@ export function ProfileEditor(props: {
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const apply = ({ id, name, description, config }: Template) => {
-    setTemplate(id);
-    setName(id === "empty" ? "" : t(name));
-    setDescription(id === "empty" ? "" : t(description));
-    setConfig(format(config));
-    setSyntax(null);
-    setFailure(null);
-  };
   const save = async (event: FormEvent) => {
     event.preventDefault();
     setFailure(null);
@@ -74,14 +64,6 @@ export function ProfileEditor(props: {
       <form className="stack" onSubmit={(event) => void save(event)}>
         {failure && failure.code !== "invalid" && failure.code !== "name_taken" && (
           <Notice kind="danger" title={word(failure)} />
-        )}
-        {!profile && (
-          <Segment
-            label={t("editor.template")}
-            options={TEMPLATES.map(({ id, name }) => ({ value: id, label: t(name) }))}
-            value={template}
-            onChange={(id) => apply(TEMPLATES.find((template) => template.id === id)!)}
-          />
         )}
         <Field label={t("editor.name")} error={failure?.code === "name_taken" ? word(failure) : own("name")}>
           {(control) => (
