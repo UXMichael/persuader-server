@@ -11,15 +11,16 @@ servers. Administrators manage the users and their profiles.
 - **Teams and Kanban boards**, any number for each project, see [below](#projects-teams-and-boards)
 - **Desktop app** for Windows, macOS (Apple Silicon) and Linux with the same interface
 - **Sign-in** with GitHub, GitLab, Google and Keycloak
+- **Knowledge** in topics such as "Tax rules in Europe" that are searched separately (RAG)
 - **Databases**: PostgreSQL, MariaDB, SQL Server and Oracle
 - **Several servers** with the same database act as one
 
 The command line version and the workbench do not read profiles from the server yet. `crates/persuader-client` has
-the sign-in and the requests for them.
+the sign-in and the requests for them, also for searching the knowledge.
 
 ## Try it
 
-Needs Rust 1.94+, Node.js 22+, pnpm and Docker. On Windows use `copy` instead of `cp`.
+Needs Rust 1.95+, Node.js 22+, pnpm and Docker. On Windows use `copy` instead of `cp`.
 
 ```sh
 git submodule update --init
@@ -29,6 +30,8 @@ pnpm install
 pnpm --dir web build
 cargo run
 ```
+
+The first build takes several minutes, mostly for the vector database LanceDB.
 
 Open http://localhost:8420 and continue with Keycloak:
 
@@ -89,6 +92,37 @@ Whoever signs in for the first time waits for an administrator. Administrators f
 in `PERSUADER_SERVER_ADMINS`, if the provider has confirmed them. GitLab passes on an address only when it is public
 in the GitLab profile. One user can connect several providers on the page "Account".
 
+## Knowledge
+
+On the page "Knowledge" administrators create topics and decide who may read each one: all users or selected ones, who
+may also get the right to change its documents. A document is a PDF or a text file in UTF-8 of up to 20 MB. The tab
+"Try the search" shows what a client would get.
+
+Clients address a topic by its key, which is made from the first name: "Tax rules in Europe" becomes
+`tax-rules-in-europe`. A search looks only into the topics it names. On the page of a project administrators choose its
+topics, so that project A uses `tax-rules-in-europe` and project B `spend-categories`: whoever sees the project, through
+a team or a role of PM², may then read them, and `GET /api/v1/projects` lists their keys. Such a search:
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"topics": ["tax-rules-in-europe"], "query": "reduced VAT rate", "limit": 5}' \
+  http://localhost:8420/api/v1/knowledge/search
+```
+
+`GET /api/v1/knowledge` lists the topics of the user. In Rust, `persuader_client::knowledge` has both.
+
+The search ranks by keywords. With an embedding model behind an OpenAI-compatible interface it also ranks by meaning:
+
+```
+PERSUADER_SERVER_EMBEDDING_URL=http://localhost:1234/v1
+PERSUADER_SERVER_EMBEDDING_MODEL=text-embedding-nomic-embed-text-v1.5
+```
+
+The texts of the documents and the queries go to that model. All servers must name the same one; after a change, the
+documents are prepared again. Documents, texts and vectors are in the database. Each server copies the vectors into a
+LanceDB database in its data directory, needs no backup of it and builds it again when it is missing. Servers with
+different databases need different data directories.
+
 ## Options
 
 As environment variable, in `.env` or on the command line (`--listen`, ...); `cargo run -- --help` lists all.
@@ -101,6 +135,9 @@ As environment variable, in `.env` or on the command line (`--listen`, ...); `ca
 | `PERSUADER_SERVER_PUBLIC_URL` | `http://localhost:8420` | address in the browser, without a path |
 | `PERSUADER_SERVER_ADMINS` | | email addresses of administrators, separated by commas |
 | `PERSUADER_SERVER_WEB_DIR` | | the built web interface; a release has it in the program, otherwise `web/dist` |
+| `PERSUADER_SERVER_DATA_DIR` | `data` | the vector database of this server |
+| `PERSUADER_SERVER_EMBEDDING_URL`, `_MODEL` | | embedding model for the search by meaning |
+| `PERSUADER_SERVER_EMBEDDING_API_KEY` | | its key, if it needs one; only as a variable |
 | `PERSUADER_SERVER_NAME` | name of the computer | name of this server on the page "System" |
 | `PERSUADER_SERVER_BACKUP_DIR` | `backups` | where an update saves the database |
 | `PERSUADER_SERVER_RESTART` | | command that restarts the server after an update |
@@ -249,7 +286,7 @@ and a user stays signed in when one fails. For protection against a failure of t
 with replication. To try two servers on one computer:
 
 ```sh
-cargo run -- --listen 127.0.0.1:8421 --public-url http://localhost:8421
+cargo run -- --listen 127.0.0.1:8421 --public-url http://localhost:8421 --data-dir data2
 ```
 
 ## License

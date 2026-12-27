@@ -44,7 +44,7 @@ pub struct RoleHolder {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct Document {
+pub struct UnitDocument {
     pub artefact: String,
     pub state: DocumentState,
     pub version: i64,
@@ -122,7 +122,7 @@ impl RoleHolder {
     }
 }
 
-impl Document {
+impl UnitDocument {
     fn read(row: &Row) -> db::Result<Self> {
         Ok(Self {
             artefact: row.get("artefact")?,
@@ -317,14 +317,14 @@ impl Store {
     }
 
     /// Without their texts.
-    pub async fn documents(&self, unit: Uuid) -> Result<Vec<Document>> {
+    pub async fn unit_documents(&self, unit: Uuid) -> Result<Vec<UnitDocument>> {
         const SQL: &str =
             "SELECT d.artefact, d.state, d.version, w.name AS author, d.updated_at, d.approved_version,
                  a.name AS approver, d.approved_at
              FROM unit_documents d LEFT JOIN users w ON w.id = d.author_id
              LEFT JOIN users a ON a.id = d.approver_id
              WHERE d.unit_id = $1";
-        all(self.db.query(SQL, values![unit]).await?, Document::read)
+        all(self.db.query(SQL, values![unit]).await?, UnitDocument::read)
     }
 
     pub async fn document_text(&self, unit: Uuid, artefact: &str) -> Result<DocumentText> {
@@ -422,9 +422,13 @@ async fn lock(transaction: &mut Transaction, unit: Uuid) -> ApiResult<()> {
         let sql = if unit == ORGANISATION { TOP } else { PROJECT };
         // Another request may create it at the same moment.
         let created = transaction.execute(sql, values![unit]).await;
-        found(created.map_err(|error| {
-            if error.is_unique_violation() { ApiError::Outdated } else { error.into() }
-        })?)?;
+        found(
+            created.map_err(
+                |error| {
+                    if error.is_unique_violation() { ApiError::Outdated } else { error.into() }
+                },
+            )?,
+        )?;
     }
     Ok(())
 }

@@ -11,7 +11,7 @@ use crate::{
     pm2::{Artefact, DocumentState, Phase, Position, Status, Step, UnitKind, UnitRole, artefacts},
     profiles::check_names,
     projects::{Rights, allowed, check_text, created, invalid},
-    store::{Decision, Document, DocumentText, Lane, NewDecision, ORGANISATION, RoleHolder, Unit},
+    store::{Decision, DocumentText, Lane, NewDecision, ORGANISATION, RoleHolder, Unit, UnitDocument},
 };
 use axum::{
     Json, Router,
@@ -138,7 +138,7 @@ struct DocumentView {
     /// Whether a phase or the approval needs it.
     required: bool,
     /// None when nobody has started it.
-    document: Option<Document>,
+    document: Option<UnitDocument>,
 }
 
 #[derive(Serialize)]
@@ -168,7 +168,7 @@ async fn unit(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<UnitView>> {
     let (rights, unit) = open_unit(&app, &caller, id).await?;
-    let documents = app.store.documents(id).await?;
+    let documents = app.store.unit_documents(id).await?;
     let steps = Step::ALL.into_iter().filter(|step| may_step(&rights, &unit, *step));
     let steps = steps.map(|step| NextStep { step, missing: missing(&unit, step, &documents) }).collect();
     let mut documents: HashMap<_, _> =
@@ -196,7 +196,7 @@ fn may_step(rights: &Rights, unit: &Unit, step: Step) -> bool {
         && rights.position(Some(unit), |position| position.may(step))
 }
 
-fn missing(unit: &Unit, step: Step, documents: &[Document]) -> Vec<&'static str> {
+fn missing(unit: &Unit, step: Step, documents: &[UnitDocument]) -> Vec<&'static str> {
     let settled = |id: &str| {
         documents.iter().any(|document| {
             document.artefact == id
@@ -391,7 +391,7 @@ async fn take_step(
         let message = format!("Must be a number from 1 to {MAX_PRIORITY} when a priority is given.");
         issues.push(Issue { path: "priority".into(), message });
     }
-    let documents = app.store.documents(id).await?;
+    let documents = app.store.unit_documents(id).await?;
     for artefact in missing(&unit, step, &documents) {
         issues
             .push(Issue { path: artefact.into(), message: "The document has to be approved first.".into() });
@@ -428,7 +428,7 @@ struct OpenDocument {
     unit: Unit,
     artefact: &'static Artefact,
     /// None when nobody has started it.
-    document: Option<Document>,
+    document: Option<UnitDocument>,
     can_write: bool,
     can_approve: bool,
 }
@@ -442,7 +442,7 @@ impl OpenDocument {
 async fn open_document(app: &App, caller: &Caller, id: Uuid, artefact: &str) -> ApiResult<OpenDocument> {
     let (rights, unit) = open_unit(app, caller, id).await?;
     let artefact = artefacts(unit.kind).find(|own| own.id == artefact).ok_or(ApiError::NotFound)?;
-    let mut documents = app.store.documents(id).await?;
+    let mut documents = app.store.unit_documents(id).await?;
     documents.retain(|document| document.artefact == artefact.id);
     // What is over stays as it is.
     let goes_on = !unit.status.is_over();
@@ -463,7 +463,7 @@ struct DocumentPage {
     #[serde(flatten)]
     artefact: &'static Artefact,
     required: bool,
-    document: Option<Document>,
+    document: Option<UnitDocument>,
     #[serde(flatten)]
     text: DocumentText,
     can_write: bool,

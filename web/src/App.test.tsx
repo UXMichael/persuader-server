@@ -151,6 +151,98 @@ test("an administrator activates a user and cannot change the own account", asyn
   expect(within(own).queryByRole("button")).toBeNull();
 });
 
+const TOPIC = {
+  id: "t1",
+  key: "tax-rules",
+  name: "Tax rules",
+  description: "",
+  language: "english",
+  everyone: false,
+  version: 2,
+  updated_at: DATE,
+  can_edit: true,
+  documents: 1,
+  passages: 3,
+};
+const DOCUMENT = { id: "d1", name: "vat.md", bytes: 1200, passages: 3, created_at: DATE, embedded: true, failed: false };
+const topicRoutes = (topic = TOPIC) => {
+  fake.routes["GET /api/v1/knowledge"] = () => ({ body: { semantic: true, topics: [topic] } });
+  fake.routes[`GET /api/v1/knowledge/topics/${topic.key}/documents`] = () => ({ body: [DOCUMENT] });
+  fake.routes[`GET /api/v1/knowledge/topics/${topic.key}/members`] = () => ({ body: [] });
+  fake.routes["GET /api/v1/users"] = () => ({ body: [ME] });
+};
+
+test("a new topic opens, takes documents and is searched by itself", async () => {
+  topicRoutes();
+  fake.routes["POST /api/v1/knowledge/topics"] = () => ({ status: 201, body: TOPIC });
+  let uploads = 0;
+  fake.routes["POST /api/v1/knowledge/topics/tax-rules/documents"] = () =>
+    uploads++ === 0
+      ? { status: 422, body: { error: "invalid", issues: [{ path: "content", message: "no text" }] } }
+      : { status: 201 };
+  const passage = { topic: "tax-rules", document_id: "d1", document: "vat.md", title: "VAT", line: 4, text: "19 %" };
+  fake.routes["POST /api/v1/knowledge/search"] = () => ({
+    body: { semantic: true, passages: [{ ...passage, similarity: 0.614 }] },
+  });
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Knowledge" }));
+  await user.click(await screen.findByRole("button", { name: "New topic" }));
+  await user.type(screen.getByLabelText("Name"), "Tax rules");
+  await user.click(screen.getByRole("button", { name: "Create topic" }));
+  expect(await screen.findByRole("heading", { name: "Tax rules" })).toBeTruthy();
+  expect(window.location.pathname).toBe("/knowledge/tax-rules");
+  const [, created] = fake.calls.find(([key]) => key === "POST /api/v1/knowledge/topics")!;
+  expect(created).toEqual({ name: "Tax rules", description: "", everyone: false, language: "english" });
+
+  // The second file is added although the first one is refused.
+  const input = screen.getByLabelText<HTMLInputElement>("Add documents", { selector: "input" });
+  await user.upload(input, [new File([""], "empty.md"), new File(["ä"], "ok.md")]);
+  expect(await screen.findByText("empty.md: no text")).toBeTruthy();
+  await waitFor(() => expect(fake.calls.filter(([key]) => key.endsWith("/documents")).length).toBeGreaterThan(3));
+  expect(fake.calls).toContainEqual([
+    "POST /api/v1/knowledge/topics/tax-rules/documents",
+    { name: "ok.md", content: "w6Q=" },
+  ]);
+
+  await user.click(screen.getByRole("tab", { name: "Try the search" }));
+  await user.type(screen.getByRole("searchbox"), "vat rate");
+  await user.click(screen.getByRole("button", { name: "Search" }));
+  expect(await screen.findByText("vat.md, Line 4")).toBeTruthy();
+  expect(screen.getByText("Similarity 61 %")).toBeTruthy();
+  expect(fake.calls.at(-1)![1]).toEqual({ topics: ["tax-rules"], query: "vat rate" });
+});
+
+test("an administrator gives a project a topic", async () => {
+  topicRoutes();
+  const project = { id: "p1", name: "A", description: "", version: 1, updated_at: DATE, teams: [], boards: [] };
+  const rights = { manage: true, can_delete: true };
+  const place = { parent: null, status: "running", phase: "initiating", priority: null };
+  const governance = { roles: [], assign: [], steps: [], documents: [] };
+  fake.routes["GET /api/v1/units/p1"] = () => ({ body: { ...project, kind: "project", ...place, ...rights, ...governance } });
+  let topics: object[] = [];
+  fake.routes["GET /api/v1/projects/p1"] = () => ({ body: { ...project, ...place, ...rights, topics } });
+  fake.routes["PUT /api/v1/projects/p1/topics/tax-rules"] = () => {
+    topics = [{ key: "tax-rules", name: "Tax rules" }];
+    return { status: 204 };
+  };
+  window.history.replaceState(null, "", "/projects/p1");
+  render(<App />);
+  await user.click(await screen.findByRole("combobox", { name: "Add topic" }));
+  await user.click(await screen.findByRole("option", { name: /Tax rules/ }));
+  await user.click(await screen.findByRole("button", { name: "Open: Tax rules" }));
+  expect(window.location.pathname).toBe("/knowledge/tax-rules");
+});
+
+test("who may only read a topic can change nothing", async () => {
+  topicRoutes({ ...TOPIC, can_edit: false });
+  fake.routes["GET /api/v1/me"] = () => ({ body: { ...ME, role: "user" } });
+  window.history.replaceState(null, "", "/knowledge/tax-rules");
+  render(<App />);
+  expect(await screen.findByText("vat.md")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Add documents|Delete/ })).toBeNull();
+  expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Documents 1", "Try the search"]);
+});
+
 test("a tool gets its code only after a yes, and on this computer", async () => {
   const visit = vi.spyOn(api, "goTo").mockImplementation(() => {});
   const challenge = "c".repeat(43);

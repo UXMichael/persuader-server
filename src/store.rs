@@ -1,9 +1,12 @@
 //! Everything the server keeps in the database. All SQL is here and in `store/`, written for every database that
 //! `db` knows.
 
+mod knowledge;
 mod projects;
 mod units;
 
+pub use knowledge::*;
+use projects::current;
 pub use projects::*;
 pub use units::*;
 

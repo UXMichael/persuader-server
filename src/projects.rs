@@ -347,6 +347,12 @@ struct BoardSummary {
 }
 
 #[derive(Serialize)]
+struct ProjectTopic {
+    key: String,
+    name: String,
+}
+
+#[derive(Serialize)]
 struct ProjectView {
     #[serde(flatten)]
     project: Project,
@@ -357,6 +363,8 @@ struct ProjectView {
     status: Status,
     phase: Phase,
     priority: Option<i64>,
+    /// The knowledge of the project.
+    topics: Vec<ProjectTopic>,
     /// Whether the caller may change it and its boards.
     manage: bool,
     /// Only administrators may delete it.
@@ -376,6 +384,10 @@ async fn project_views(app: &App, projects: Vec<OpenProject>) -> ApiResult<Vec<P
         let (open, done) = counts.get(&board.id).copied().unwrap_or_default();
         boards.entry(board.project_id).or_default().push(BoardSummary { board, open, done });
     }
+    let mut topics: HashMap<Uuid, Vec<ProjectTopic>> = HashMap::new();
+    for (project, key, name) in app.store.project_topics().await? {
+        topics.entry(project).or_default().push(ProjectTopic { key, name });
+    }
     let views = projects.into_iter().map(|open| ProjectView {
         teams: teams
             .iter()
@@ -387,6 +399,7 @@ async fn project_views(app: &App, projects: Vec<OpenProject>) -> ApiResult<Vec<P
             })
             .collect(),
         boards: boards.remove(&open.project.id).unwrap_or_default(),
+        topics: topics.remove(&open.project.id).unwrap_or_default(),
         manage: open.manage,
         can_delete: open.admin,
         parent: open.parent,

@@ -274,15 +274,16 @@ async fn a_database_of_a_version_before_0_5_is_taken_over() {
         return;
     }
     db.execute("CREATE TABLE _sqlx_migrations (version {long}, success {bool})", vec![]).await.unwrap();
-    db.execute("INSERT INTO _sqlx_migrations VALUES (1, true), (3, false)", vec![]).await.unwrap();
-    let status = migrate::status(&db).await.unwrap();
-    assert_eq!((status.current(), status.pending), (1, vec!["projects", "servers", "pm2"]));
-    db.execute("UPDATE _sqlx_migrations SET success = true", vec![]).await.unwrap();
-    assert_eq!(migrate::status(&db).await.unwrap().pending, ["servers", "pm2"]);
-    // Its tables are there already, so only what is new is created.
-    for table in ["users (id {uuid} PRIMARY KEY)", "projects (id {uuid} PRIMARY KEY)"] {
-        db.execute(&format!("CREATE TABLE {table}"), vec![]).await.unwrap();
+    // All migrations, so that this test need not change with a new one.
+    for migration in migrate::MIGRATIONS {
+        let values = values![migration.version, migration.version == 1];
+        db.execute("INSERT INTO _sqlx_migrations VALUES ($1, $2)", values).await.unwrap();
     }
+    let status = migrate::status(&db).await.unwrap();
+    assert_eq!((status.current(), status.pending.len()), (1, migrate::MIGRATIONS.len() - 1));
+    db.execute("UPDATE _sqlx_migrations SET success = true WHERE version <> 5", vec![]).await.unwrap();
+    assert_eq!(migrate::status(&db).await.unwrap().pending, ["servers"]);
+    // Its tables are there already, so only the new one is created.
     migrate::run(&db).await.unwrap();
     let status = migrate::status(&db).await.unwrap();
     assert_eq!((status.current(), status.pending.len()), (migrate::latest(), 0));

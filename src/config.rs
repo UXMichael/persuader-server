@@ -53,6 +53,23 @@ pub struct Options {
     #[arg(long, env = "PERSUADER_SERVER_ADMINS", value_delimiter = ',')]
     pub admins: Vec<String>,
 
+    /// Directory for the vector database of this server. It is built again when it is missing.
+    #[arg(long, env = "PERSUADER_SERVER_DATA_DIR", default_value = "data")]
+    pub data_dir: PathBuf,
+
+    /// Address of an OpenAI-compatible interface with an embedding model, such as http://localhost:1234/v1.
+    /// Without it knowledge is searched by keywords only.
+    #[arg(long, env = "PERSUADER_SERVER_EMBEDDING_URL")]
+    pub embedding_url: Option<Url>,
+
+    /// The embedding model. All servers must use the same.
+    #[arg(long, env = "PERSUADER_SERVER_EMBEDDING_MODEL", default_value = "")]
+    pub embedding_model: String,
+
+    /// From the environment only, as the client secrets below.
+    #[arg(skip = secret("PERSUADER_SERVER_EMBEDDING_API_KEY"))]
+    pub embedding_api_key: String,
+
     #[command(flatten)]
     pub github: GitHub,
     #[command(flatten)]
@@ -155,6 +172,7 @@ impl Options {
         let base = ["persuader-server", "--database-url", "unused"];
         let matches = command.get_matches_from(base.iter().chain(arguments));
         let mut options = Self::from_arg_matches(&matches).unwrap();
+        options.embedding_api_key.clear();
         options.github.client_secret.clear();
         options.gitlab.client_secret.clear();
         options.google.client_secret.clear();
@@ -168,6 +186,11 @@ impl Options {
             matches!(url.scheme(), "http" | "https") && url.path() == "/" && url.query().is_none(),
             "the public URL {url} must be http(s)://host[:port] without a path"
         );
+        ensure!(
+            self.embedding_url.is_some() != self.embedding_model.is_empty(),
+            "the embedding URL and the embedding model must be set together"
+        );
+        ensure!(self.embedding_model.chars().count() <= 255, "the name of the embedding model is too long");
         Ok(())
     }
 

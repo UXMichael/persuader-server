@@ -21,6 +21,8 @@ src/                  the server (axum)
                       session.rs (who sends a request: `Caller`, `Active`, `Admin`), device.rs (sign-in of tools)
   api.rs              JSON interface below /api/v1
   profiles.rs         checks a profile against the config schema of persuader
+  knowledge/          topics with documents and their search: mod.rs (search, computing vectors), api.rs, text.rs (documents
+                      to passages), words.rs (keywords, BM25), embeddings.rs (embedding model), index.rs (LanceDB)
   projects.rs         teams, projects, boards and work items: who may see and change what (`Rights`)
   pm2.rs              PM²: roles and their rights, statuses, phase gates, documents; no database
   units.rs            requests for portfolios, programmes, roles, steps, documents and decisions
@@ -37,7 +39,7 @@ web/                  React interface for browser and desktop app; api.ts has al
                       Portfolios, projects, teams and boards are pages of workbench/packages/projects
 docker/keycloak/      test realm, imported by compose.yaml
 docker/caddy/         HTTPS and a public address for tests, used by compose.public.yaml
-core/                 submodule persuader: config schema and crates/persuader-config
+core/                 submodule persuader: config schema, crates/persuader-config and persuader-knowledge (LanceDB)
 workbench/            submodule persuader-workbench: the component library packages/glut and the pages packages/projects
 ```
 
@@ -58,6 +60,8 @@ cd web && pnpm typecheck && pnpm test && pnpm build
 - **Never change files in `core/` or `workbench/`.** Change them in their repositories, then move the submodule.
 - Several servers run at the same time: keep nothing in memory that another server needs. Changes to the schema
   are new files in `migrations/`; the previous version must be able to work with it while servers are updated.
+- The LanceDB files of a server are only a copy of the table `embeddings`. What a search finds is read from the shared
+  database, so rights and deletions count at once. `Store::topics` alone decides who may read a topic.
 - SQL has to work with every database: read the top of `src/db/mod.rs`, and run the tests with all four when you
   change SQL or migrations. SQL Server allows only one path of `ON DELETE CASCADE` from one table to another.
 - `backup.rs` reads tables and columns from the migrations: write each column as `name {type} ...` on a line of its

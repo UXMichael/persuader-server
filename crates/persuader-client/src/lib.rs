@@ -1,6 +1,7 @@
 //! The persuader-servers of a user, for every persuader tool: signing in through the browser, the tokens and
 //! the requests. A user can have several servers.
 
+pub mod knowledge;
 mod login;
 mod servers;
 
@@ -53,7 +54,9 @@ fn http() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         // The token goes to this server and nowhere else.
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(20))
+        .connect_timeout(Duration::from_secs(20))
+        // The server may have to read a long document before it answers.
+        .timeout(Duration::from_secs(120))
         .user_agent("persuader-client")
         .build()
         .context("could not set up the HTTP client")

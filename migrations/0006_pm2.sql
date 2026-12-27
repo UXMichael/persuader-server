@@ -1,5 +1,4 @@
--- PM²: portfolios, programmes and projects with their roles, documents and decisions. 0004 is left free
--- for work that is under way.
+-- PM²: portfolios, programmes and projects with their roles, documents and decisions.
 --
 -- A unit is what PM² governs. The unit of a project has the id of the project, and the one of the organisation,
 -- which every portfolio belongs to, has the id 0. The organisation and a project from before this migration get their

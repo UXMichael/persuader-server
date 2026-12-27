@@ -115,7 +115,44 @@ p.muted,
   overflow-wrap: anywhere;
 }
 
+.search > .g-input {
+  flex: 1;
+  min-width: 200px;
+}
+
+.choices {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.choices legend {
+  margin-bottom: var(--space-2);
+  padding: 0;
+  font-weight: 600;
+}
+
+.written {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* Boards need the width for their lanes. */
 .page--wide {
   max-width: 1600px;
+}
+
+/* More tabs than a phone is wide: they scroll, not the page. The line below the active one needs a pixel. */
+.tabs-scroll {
+  overflow-x: auto;
+  padding-bottom: 1px;
+}
+
+.document-link {
+  color: var(--brand-strong);
+  overflow-wrap: break-word;
 }
