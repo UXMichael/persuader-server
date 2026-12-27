@@ -62,6 +62,7 @@ const FAILURES: Record<string, Key> = {
   name_taken: "failure.name_taken",
   provider_not_ready: "failure.provider_not_ready",
   invalid: "failure.invalid",
+  updates_unreachable: "failure.updates_unreachable",
   unreachable: "failure.unreachable",
 };
 

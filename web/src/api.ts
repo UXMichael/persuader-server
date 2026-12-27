@@ -63,6 +63,27 @@ export interface ProfileDraft {
   config: unknown;
 }
 
+export interface Server {
+  id: string;
+  name: string;
+  version: string;
+  started_at: string;
+  seen_at: string;
+}
+
+export interface System {
+  /** Of the server that answers. */
+  version: string;
+  database: string;
+  /** `newer`: a newer server has changed them already. */
+  tables: { current: number; pending: string[]; newer: boolean };
+  servers: Server[];
+}
+
+export interface Updates {
+  available: { version: string; url: string } | null;
+}
+
 export type TeamRole = "member" | "lead";
 
 export interface Member {
@@ -235,6 +256,9 @@ export const signOut = () => call<null>("DELETE", `${v1}/session`);
 export const listSessions = () => call<Session[]>("GET", `${v1}/me/sessions`);
 export const endSession = (id: string) => call<null>("DELETE", `${v1}/me/sessions/${id}`);
 export const listProviders = () => call<ProviderSetup[]>("GET", `${v1}/providers`);
+export const getSystem = () => call<System>("GET", `${v1}/system`);
+/** Lets the server ask GitHub. */
+export const findUpdates = () => call<Updates>("GET", `${v1}/system/updates`);
 export const listUsers = () => call<User[]>("GET", `${v1}/users`);
 export const updateUser = (id: string, change: { role?: Role; state?: UserState }) =>
   call<User>("PATCH", `${v1}/users/${id}`, change);
