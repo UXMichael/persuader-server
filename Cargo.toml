@@ -1,6 +1,6 @@
 [package]
 name = "persuader-server"
-version = "0.2.2"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.94"
 description = "Central configuration, users and sign-in for the persuader tools"

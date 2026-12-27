@@ -1,4 +1,4 @@
-//! persuader-server: users, sign-in and environment profiles for the persuader tools.
+//! persuader-server: users, sign-in, environment profiles, projects and boards for the persuader tools.
 //!
 //! The server keeps nothing in memory that another one would need. Everything is in PostgreSQL, also sessions
 //! and sign-ins under way, so any number of servers with the same database can run behind a load balancer.
@@ -8,6 +8,7 @@ mod auth;
 mod config;
 mod error;
 mod profiles;
+mod projects;
 mod secret;
 mod store;
 #[cfg(test)]
@@ -93,7 +94,10 @@ fn router(app: App) -> Router {
         // The pages of the interface have addresses of their own.
         .fallback(ServeFile::new(app.options.web_dir.join("index.html")));
     let header = |name, value| SetResponseHeaderLayer::overriding(name, HeaderValue::from_static(value));
-    let dynamic = api::router().merge(auth::router()).layer(header(header::CACHE_CONTROL, "no-store"));
+    let dynamic = api::router()
+        .merge(projects::router())
+        .merge(auth::router())
+        .layer(header(header::CACHE_CONTROL, "no-store"));
     Router::new()
         .merge(dynamic)
         .fallback_service(web)

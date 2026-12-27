@@ -58,6 +58,11 @@ body {
   gap: var(--space-4);
 }
 
+/* A panel that has only its head at the moment. */
+.g-panel__head:has(+ .stack:empty) {
+  margin-bottom: 0;
+}
+
 .stack > * {
   min-width: 0;
 }
@@ -103,4 +108,77 @@ p.muted,
   padding: 0;
   list-style: none;
   overflow-wrap: anywhere;
+}
+
+/* Forms and details at the edge of the window, whatever the page has scrolled to. */
+.g-drawer.side {
+  position: fixed;
+  z-index: 10;
+}
+
+.choices {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.choices legend {
+  margin-bottom: var(--space-2);
+  padding: 0;
+  font-weight: 600;
+}
+
+.pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--space-4);
+}
+
+.section-title {
+  margin: 0;
+  font: 600 16px/24px var(--font-display);
+}
+
+.written {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Boards need the width for their lanes. */
+.page--wide {
+  max-width: 1600px;
+}
+
+.board-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-2) var(--space-3);
+}
+
+.board-title {
+  margin: 0;
+  font: 600 24px/32px var(--font-display);
+  overflow-wrap: anywhere;
+}
+
+.board-head > .g-badge {
+  margin-bottom: var(--space-1);
+}
+
+.board-actions {
+  gap: var(--space-2) var(--space-4);
+  margin-left: auto;
+}
+
+.page--wide > .g-kanban {
+  min-height: 420px;
+}
+
+.item-foot {
+  justify-content: space-between;
 }
