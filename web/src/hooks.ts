@@ -6,11 +6,13 @@ export interface Loaded<T> {
   value: T | null;
   error: ApiFailure | null;
   reload: () => void;
+  /** Shows a change before the server has confirmed it; reload afterwards. */
+  show: (value: T) => void;
 }
 
 /** Loads something when the page opens and whenever `load` changes; an outdated answer is dropped. */
 export function useLoaded<T>(load: () => Promise<T>): Loaded<T> {
-  const [state, setState] = useState<Omit<Loaded<T>, "reload">>({ value: null, error: null });
+  const [state, setState] = useState<Pick<Loaded<T>, "value" | "error">>({ value: null, error: null });
   const latest = useRef(0);
   const reload = useCallback(() => {
     const own = ++latest.current;
@@ -19,12 +21,33 @@ export function useLoaded<T>(load: () => Promise<T>): Loaded<T> {
       (error) => own === latest.current && setState((state) => ({ ...state, error: asFailure(error) })),
     );
   }, [load]);
+  const show = useCallback((value: T) => {
+    // An answer that is under way does not know the change.
+    latest.current++;
+    setState({ value, error: null });
+  }, []);
   useEffect(() => {
     setState({ value: null, error: null });
     reload();
     return () => void latest.current++;
   }, [reload]);
-  return { ...state, reload };
+  return { ...state, reload, show };
+}
+
+/** Runs what the user asked for and keeps the reason when it fails. */
+export function useAction() {
+  const [failure, setFailure] = useState<ApiFailure | null>(null);
+  const run = useCallback(async (action: () => Promise<unknown>) => {
+    setFailure(null);
+    try {
+      await action();
+      return true;
+    } catch (error) {
+      setFailure(asFailure(error));
+      return false;
+    }
+  }, []);
+  return { failure, run };
 }
 
 export const asFailure = (error: unknown): ApiFailure =>

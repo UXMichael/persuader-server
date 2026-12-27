@@ -9,7 +9,7 @@
     "frontendDist": "../web/dist"
   },
   "app": {
-    "windows": [{ "title": "persuader server", "width": 1100, "height": 760, "minWidth": 720, "minHeight": 480 }],
+    "windows": [{ "title": "persuader server", "width": 1100, "height": 760, "minWidth": 720, "minHeight": 480, "dragDropEnabled": false }],
     "security": {
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'",
       "dangerousDisableAssetCspModification": ["style-src"],

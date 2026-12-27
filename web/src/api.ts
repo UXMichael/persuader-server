@@ -63,6 +63,112 @@ export interface ProfileDraft {
   config: unknown;
 }
 
+export type TeamRole = "member" | "lead";
+
+export interface Member {
+  /** The id of the user. */
+  id: string;
+  name: string;
+  role: TeamRole;
+  /** Whether the account can be used. */
+  active: boolean;
+}
+
+export interface Named {
+  id: string;
+  name: string;
+}
+
+export interface Team extends Named {
+  description: string;
+  version: number;
+  members: Member[];
+  /** Whether the user may change it. */
+  manage: boolean;
+}
+
+export interface TeamDraft {
+  name: string;
+  description: string;
+}
+
+/** Whom leads can choose for a team, and which teams for a project. */
+export interface Directory {
+  people: (Named & { email: string | null })[];
+  teams: Named[];
+}
+
+export interface ProjectTeam extends Named {
+  members: Member[];
+}
+
+export interface Board extends Named {
+  project_id: string;
+  team_id: string | null;
+  version: number;
+}
+
+export interface Project extends Named {
+  description: string;
+  version: number;
+  updated_at: string;
+  teams: ProjectTeam[];
+  boards: (Board & { open: number; done: number })[];
+  manage: boolean;
+  can_delete: boolean;
+}
+
+export interface ProjectDraft extends TeamDraft {
+  /** The ids. */
+  teams: string[];
+}
+
+export interface BoardDraft {
+  name: string;
+  team_id: string | null;
+}
+
+/** As on the boards of persuader. */
+export const LANES = ["backlog", "ready", "in_progress", "review", "done"] as const;
+export type Lane = (typeof LANES)[number];
+export const KINDS = ["user_story", "task", "bug", "epic"] as const;
+export type Kind = (typeof KINDS)[number];
+
+export interface ItemDraft {
+  kind: Kind;
+  title: string;
+  description: string;
+  assignee_id: string | null;
+}
+
+export interface WorkItem extends ItemDraft {
+  number: number;
+  lane: Lane;
+  assignee: string | null;
+  /** null when the account was deleted. */
+  author: string | null;
+  comments: number;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OpenBoard extends Board {
+  project: Named;
+  teams: ProjectTeam[];
+  /** In their order, all lanes together. */
+  items: WorkItem[];
+  manage: boolean;
+}
+
+export interface ItemComment {
+  id: string;
+  author_id: string | null;
+  author: string | null;
+  text: string;
+  created_at: string;
+}
+
 export interface Issue {
   path: string;
   message: string;
@@ -141,6 +247,46 @@ export const createProfile = (user: string, draft: ProfileDraft) =>
 export const updateProfile = (id: string, version: number, draft: ProfileDraft) =>
   call<Profile>("PUT", `${v1}/profiles/${id}`, { ...draft, version });
 export const deleteProfile = (id: string) => call<null>("DELETE", `${v1}/profiles/${id}`);
+
+export const getDirectory = () => call<Directory>("GET", `${v1}/directory`);
+export const listTeams = () => call<Team[]>("GET", `${v1}/teams`);
+export const createTeam = (draft: TeamDraft) => call<{ id: string }>("POST", `${v1}/teams`, draft);
+export const updateTeam = (id: string, version: number, draft: TeamDraft) =>
+  call<null>("PUT", `${v1}/teams/${id}`, { ...draft, version });
+export const deleteTeam = (id: string) => call<null>("DELETE", `${v1}/teams/${id}`);
+/** Adds a member or changes the role. */
+export const setMember = (team: string, user: string, role: TeamRole) =>
+  call<null>("PUT", `${v1}/teams/${team}/members/${user}`, { role });
+export const removeMember = (team: string, user: string) => call<null>("DELETE", `${v1}/teams/${team}/members/${user}`);
+
+export const listProjects = () => call<Project[]>("GET", `${v1}/projects`);
+export const getProject = (id: string) => call<Project>("GET", `${v1}/projects/${id}`);
+export const createProject = (draft: ProjectDraft) => call<{ id: string }>("POST", `${v1}/projects`, draft);
+export const updateProject = (id: string, version: number, draft: ProjectDraft) =>
+  call<null>("PUT", `${v1}/projects/${id}`, { ...draft, version });
+export const deleteProject = (id: string) => call<null>("DELETE", `${v1}/projects/${id}`);
+
+export const getBoard = (id: string) => call<OpenBoard>("GET", `${v1}/boards/${id}`);
+export const createBoard = (project: string, draft: BoardDraft) =>
+  call<{ id: string }>("POST", `${v1}/projects/${project}/boards`, draft);
+export const updateBoard = (id: string, version: number, draft: BoardDraft) =>
+  call<null>("PUT", `${v1}/boards/${id}`, { ...draft, version });
+export const deleteBoard = (id: string) => call<null>("DELETE", `${v1}/boards/${id}`);
+
+const item = (board: string, number: number) => `${v1}/boards/${board}/items/${number}`;
+export const createItem = (board: string, lane: Lane, draft: ItemDraft) =>
+  call<{ number: number }>("POST", `${v1}/boards/${board}/items`, { ...draft, lane });
+export const updateItem = (board: string, number: number, version: number, draft: ItemDraft) =>
+  call<null>("PUT", item(board, number), { ...draft, version });
+/** In front of the item `before`, or to the end of the lane. */
+export const moveItem = (board: string, number: number, lane: Lane, before: number | null) =>
+  call<null>("POST", `${item(board, number)}/move`, { lane, before });
+export const deleteItem = (board: string, number: number) => call<null>("DELETE", item(board, number));
+export const listComments = (board: string, number: number) =>
+  call<ItemComment[]>("GET", `${item(board, number)}/comments`);
+export const addComment = (board: string, number: number, text: string) =>
+  call<null>("POST", `${item(board, number)}/comments`, { text });
+
 /** A one-time code for a tool on this computer. */
 export const grantDevice = (name: string, challenge: string) =>
   call<{ code: string }>("POST", `${v1}/device/grants`, { name, challenge });
