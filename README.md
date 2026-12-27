@@ -8,7 +8,8 @@ servers. Administrators manage the users and their profiles.
 - **Server** with a JSON interface and a web interface, in German and English
 - **Desktop app** for Windows, macOS (Apple Silicon) and Linux with the same interface
 - **Sign-in** with GitHub, GitLab, Google and Keycloak
-- **Several servers** with the same PostgreSQL database act as one
+- **Databases**: PostgreSQL, MariaDB, SQL Server and Oracle
+- **Several servers** with the same database act as one
 
 The command line version and the workbench do not read profiles from the server yet. `crates/persuader-client` has
 the sign-in and the requests for them.
@@ -91,7 +92,8 @@ As environment variable, in `.env` or on the command line (`--listen`, ...); `ca
 
 | Variable | Default | |
 |---|---|---|
-| `PERSUADER_SERVER_DATABASE_URL` | | PostgreSQL database |
+| `PERSUADER_SERVER_DATABASE_URL` | | database, see "Databases" |
+| `PERSUADER_SERVER_AUTO_MIGRATE` | `true` | update the tables at the start; otherwise with `persuader-server migrate` |
 | `PERSUADER_SERVER_LISTEN` | `127.0.0.1:8420` | address and port |
 | `PERSUADER_SERVER_PUBLIC_URL` | `http://localhost:8420` | address in the browser, without a path |
 | `PERSUADER_SERVER_ADMINS` | | email addresses of administrators, separated by commas |
@@ -100,6 +102,37 @@ As environment variable, in `.env` or on the command line (`--listen`, ...); `ca
 | `PERSUADER_SERVER_KEYCLOAK` | `false` | offer Keycloak |
 | `..._URL` of a provider | public address | your own GitLab, GitHub Enterprise or Keycloak realm |
 | `..._CLIENT_ID`, `..._CLIENT_SECRET` of a provider | | what the provider gave you; the secret only as a variable |
+
+## Databases
+
+| Database | Address | Tested with |
+|---|---|---|
+| PostgreSQL | `postgres://user:password@host:5432/name` | 18 |
+| MariaDB | `mariadb://user:password@host:3306/name` | 11.8 |
+| SQL Server | `mssql://user:password@host:1433/name` | 2022 |
+| Oracle | `oracle://user:password@host:1521/service` | 23 (Free) |
+
+Create an empty database (Oracle: a user with `CREATE SESSION`, `CREATE TABLE` and a quota) with UTF-8 as character
+set; the server creates the tables. Special characters in user and password are percent-encoded, for example `%40`
+for `@`. No client software of the database is needed.
+
+- **Encryption**: PostgreSQL `?sslmode=verify-full`, MariaDB `?ssl-mode=VERIFY_IDENTITY`. SQL Server is always
+  encrypted; for a certificate of its own add `?ca=/path/server.pem`, or for tests `?trust-certificate=true`. Oracle
+  `?tls=true`, with a wallet `&wallet=/path`.
+- **SQL Server**: sign-in with user and password only. Turn on
+  `ALTER DATABASE name SET READ_COMMITTED_SNAPSHOT ON`, so that reading does not wait for writing.
+- **Oracle**: Oracle calls its driver for Rust a beta. Test with a copy of your data before you rely on it.
+
+The server updates the tables when it starts. If its user must not change tables, set
+`PERSUADER_SERVER_AUTO_MIGRATE=false` and run `persuader-server migrate` as another user; `migrate --check` only
+says what there is to do. PostgreSQL and SQL Server take back an update that fails; MariaDB and Oracle cannot, there
+the next start goes on where it stopped.
+
+To try the others: `docker compose -f compose.databases.yaml up -d --wait`, addresses are in `.env.example`. The
+tests run with every database, for example
+`DATABASE_URL=mariadb://root:persuader@localhost:3307/mysql cargo test`; the user must be allowed to create databases.
+For SQL Server use `mssql://sa:Persuader-1@localhost:1434/master?trust-certificate=true`, for Oracle
+`oracle://system:persuader@localhost:1522/FREEPDB1`.
 
 ## Behind a proxy and with several servers
 
@@ -115,7 +148,7 @@ persuader.example.com {
 
 Set `PERSUADER_SERVER_PUBLIC_URL=https://persuader.example.com` for every server and register the callback addresses
 with it. All servers use the same database, which also holds the sessions, so every server can answer every request
-and a user stays signed in when one fails. For protection against a failure of the database, run PostgreSQL
+and a user stays signed in when one fails. For protection against a failure of the database, run it
 with replication. To try two servers on one computer:
 
 ```sh
