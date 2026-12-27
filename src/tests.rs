@@ -745,6 +745,7 @@ async fn roles_open_boards_and_those_above_only_look() {
     let overview = read(&app, "/api/v1/units", &gus).await.body;
     let shown: Vec<_> = overview["units"].as_array().unwrap().iter().map(|unit| &unit["name"]).collect();
     assert_eq!(json!(shown), json!(["Trade", "Shop 2"]));
+    assert_eq!(overview["create_project_in"], json!([programme]));
     assert_eq!(overview["units"][1]["open"], 1);
     assert_eq!(read(&app, "/api/v1/units", &dev).await.body["units"].as_array().unwrap().len(), 1);
     app.store

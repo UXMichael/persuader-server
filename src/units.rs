@@ -71,13 +71,14 @@ struct Overview {
     create_programme_in: Vec<Uuid>,
     /// Also a programme that is in no portfolio.
     create_programme: bool,
+    /// The portfolios and programmes in which the caller may create a project without leading a team.
+    create_project_in: Vec<Uuid>,
     units: Vec<UnitSummary>,
 }
 
 /// Who has which role, and what of that the caller may change.
 #[derive(Serialize)]
 struct Governance {
-    id: Uuid,
     roles: Vec<RoleHolder>,
     /// The roles that the caller gives and takes.
     assign: Vec<UnitRole>,
@@ -89,7 +90,7 @@ async fn governance(app: &App, rights: &Rights, unit: Option<&Unit>) -> ApiResul
     let mut roles = app.store.role_holders().await?;
     roles.retain(|holder| holder.unit_id == id);
     let assign = kind.roles().iter().copied().filter(|role| rights.assigns(unit, *role)).collect();
-    Ok(Governance { id, roles, assign })
+    Ok(Governance { roles, assign })
 }
 
 async fn units(State(app): State<App>, Active(caller): Active) -> ApiResult<Json<Overview>> {
@@ -103,16 +104,16 @@ async fn units(State(app): State<App>, Active(caller): Active) -> ApiResult<Json
         *(if count.lane == Lane::Done { done } else { open }) += count.items;
     }
     let seen: Vec<&Unit> = rights.units().filter(|unit| rights.sees_unit(unit)).collect();
+    let create_in = |kind: UnitKind| {
+        let parents = seen.iter().filter(|unit| kind.fits_into(unit.kind) && !unit.status.is_over());
+        parents.filter(|unit| rights.may_create(kind, Some(unit))).map(|unit| unit.id).collect()
+    };
     Ok(Json(Overview {
         organisation: governance(&app, &rights, None).await?,
         create_portfolio: rights.may_create(UnitKind::Portfolio, None),
         create_programme: rights.may_create(UnitKind::Programme, None),
-        create_programme_in: seen
-            .iter()
-            .filter(|unit| unit.kind == UnitKind::Portfolio)
-            .filter(|unit| rights.may_create(UnitKind::Programme, Some(unit)))
-            .map(|unit| unit.id)
-            .collect(),
+        create_programme_in: create_in(UnitKind::Programme),
+        create_project_in: create_in(UnitKind::Project),
         units: seen
             .into_iter()
             .map(|unit| {
