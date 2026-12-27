@@ -4,7 +4,7 @@ use crate::auth::Provider;
 use anyhow::{Context, Result, ensure};
 use clap::{ArgAction, Args, Parser, Subcommand};
 use std::{net::SocketAddr, path::PathBuf};
-use url::Url;
+use url::{Host, Url};
 
 #[derive(Debug, Clone, Parser)]
 #[command(version, about)]
@@ -25,6 +25,12 @@ pub struct Options {
     /// Several servers with the same database act as one.
     #[arg(long, env = "PERSUADER_SERVER_DATABASE_URL", hide_env_values = true)]
     pub database_url: String,
+
+    /// Bind the token of every persuader tool to a key of its device, so that a copied token is worth nothing.
+    /// Tools that are signed in without a key have to sign in again.
+    #[arg(long, env = "PERSUADER_SERVER_DEVICE_KEYS", value_name = "BOOL", default_value_t = false,
+          action = ArgAction::Set)]
+    pub device_keys: bool,
 
     /// Bring the tables of the database up to date at the start. Without it the server does not start while they
     /// are out of date; `persuader-server migrate` updates them then.
@@ -194,9 +200,20 @@ impl Options {
         Ok(())
     }
 
-    /// Cookies are sent over HTTPS only when browsers use HTTPS.
-    pub fn secure_cookies(&self) -> bool {
+    /// Whether browsers use HTTPS. Only then are cookies limited to it.
+    pub fn https(&self) -> bool {
         self.public_url.scheme() == "https"
+    }
+
+    /// Persuader tools send their token without encryption only to the computer that they run on.
+    pub fn refused_by_tools(&self) -> bool {
+        let local = match self.public_url.host() {
+            Some(Host::Domain(name)) => name == "localhost",
+            Some(Host::Ipv4(address)) => address.is_loopback(),
+            Some(Host::Ipv6(address)) => address.is_loopback(),
+            None => false,
+        };
+        !self.https() && !local
     }
 
     pub fn is_admin(&self, email: &str) -> bool {
@@ -263,6 +280,18 @@ mod tests {
         let options = Options::for_test(&["--admins", "Ann@example.com, bob@example.com,"]);
         assert!(options.is_admin("ann@example.com") && options.is_admin("bob@example.com"));
         assert!(!options.is_admin("") && !options.is_admin("eve@example.com"));
+    }
+
+    #[test]
+    fn tools_need_https_unless_the_server_is_on_their_computer() {
+        for (url, refused) in [
+            ("http://localhost:8420", false),
+            ("http://[::1]:8420", false),
+            ("https://nas", false),
+            ("http://192.168.178.2:8420", true),
+        ] {
+            assert_eq!(Options::for_test(&["--public-url", url]).refused_by_tools(), refused, "{url}");
+        }
     }
 
     #[test]

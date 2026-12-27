@@ -47,11 +47,18 @@ async fn health(State(app): State<App>) -> ApiResult<&'static str> {
 struct Info {
     name: &'static str,
     version: &'static str,
+    /// Whether tools have to sign in with a device key.
+    device_keys: bool,
     providers: Vec<ProviderInfo>,
 }
 
 async fn info(State(app): State<App>) -> Json<Info> {
-    Json(Info { name: "persuader-server", version: env!("CARGO_PKG_VERSION"), providers: app.auth.infos() })
+    Json(Info {
+        name: "persuader-server",
+        version: env!("CARGO_PKG_VERSION"),
+        device_keys: app.options.device_keys,
+        providers: app.auth.infos(),
+    })
 }
 
 #[derive(Serialize)]

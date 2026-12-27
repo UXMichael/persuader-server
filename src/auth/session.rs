@@ -1,5 +1,6 @@
 //! Who sends a request: the cookie of a browser or the token of a persuader tool.
 
+use super::proof::{self, Expected};
 use crate::{
     App,
     error::ApiError,
@@ -10,6 +11,7 @@ use axum::{
     extract::FromRequestParts,
     http::{HeaderMap, HeaderValue, header, request::Parts},
 };
+use chrono::Utc;
 use uuid::Uuid;
 
 pub const SESSION_COOKIE: &str = "persuader_session";
@@ -43,13 +45,10 @@ impl FromRequestParts<App> for Caller {
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, ApiError> {
         if let Some(value) = parts.headers.get(header::AUTHORIZATION) {
-            let token = value.to_str().ok().and_then(|value| value.strip_prefix("Bearer "));
-            return match token {
-                Some(token) => {
-                    Self::find(app, token, SessionKind::Device).await?.ok_or(ApiError::SignInRequired)
-                }
-                None => Err(ApiError::SignInRequired),
-            };
+            let value = value.to_str().ok().and_then(|value| value.split_once(' '));
+            let (scheme, token) = value.ok_or(ApiError::SignInRequired)?;
+            check_key(app, parts, scheme, token)?;
+            return Self::find(app, token, SessionKind::Device).await?.ok_or(ApiError::SignInRequired);
         }
         let caller = Self::from_cookie(app, &parts.headers).await?.ok_or(ApiError::SignInRequired)?;
         if !parts.method.is_safe() && !parts.headers.contains_key(REQUEST_HEADER) {
@@ -57,6 +56,26 @@ impl FromRequestParts<App> for Caller {
         }
         Ok(caller)
     }
+}
+
+/// A token that is bound to a key counts only with a proof of the key, also after the option was turned off. While
+/// it is on, others do not count at all, so the tool signs in again.
+fn check_key(app: &App, parts: &Parts, scheme: &str, token: &str) -> Result<(), ApiError> {
+    let right = match (scheme, proof::key_of(token)) {
+        ("Bearer", None) => !app.options.device_keys,
+        ("DPoP", Some(key)) => {
+            let expected = Expected {
+                method: &parts.method,
+                public_url: &app.options.public_url,
+                path: parts.uri.path(),
+                token: Some(token),
+                now: Utc::now().timestamp(),
+            };
+            proof::check(&parts.headers, &expected)?.as_deref() == Some(key)
+        }
+        _ => false,
+    };
+    if right { Ok(()) } else { Err(ApiError::SignInRequired) }
 }
 
 /// Somebody whose account an administrator has activated.
