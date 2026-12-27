@@ -1,0 +1,577 @@
+//! Teams, projects, boards and work items.
+
+use super::{State, Store, all, found, name_taken, word};
+use crate::{
+    db::{self, Row, Transaction},
+    error::{ApiError, ApiResult},
+    values,
+};
+use anyhow::Result;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TeamRole {
+    Member,
+    /// Manages the members, the projects of the team and their boards.
+    Lead,
+}
+
+/// The state of a work item, as in the crate persuader-boards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lane {
+    Backlog,
+    Ready,
+    InProgress,
+    Review,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Epic,
+    UserStory,
+    Bug,
+    Task,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Team {
+    pub id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Member {
+    #[serde(skip)]
+    pub team_id: Uuid,
+    /// The id of the user.
+    pub id: Uuid,
+    pub name: String,
+    pub role: TeamRole,
+    /// Whether the account can be used.
+    pub active: bool,
+}
+
+/// Something to choose by its name.
+#[derive(Debug, Clone, Serialize)]
+pub struct Named {
+    pub id: Uuid,
+    pub name: String,
+}
+
+/// A user to choose. Several can have the same name, so the address is there, too.
+#[derive(Debug, Clone, Serialize)]
+pub struct Person {
+    pub id: Uuid,
+    pub name: String,
+    pub email: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Project {
+    pub id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub version: i64,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Board {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub name: String,
+    pub team_id: Option<Uuid>,
+    pub version: i64,
+}
+
+/// How many work items of a board are in a lane.
+#[derive(Debug, Clone)]
+pub struct LaneCount {
+    pub board_id: Uuid,
+    pub lane: Lane,
+    pub items: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkItem {
+    pub number: i64,
+    pub kind: Kind,
+    pub title: String,
+    pub description: String,
+    pub lane: Lane,
+    pub assignee_id: Option<Uuid>,
+    pub assignee: Option<String>,
+    /// None when the account was deleted.
+    pub author: Option<String>,
+    pub comments: i64,
+    pub version: i64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Comment {
+    pub id: Uuid,
+    pub author_id: Option<Uuid>,
+    pub author: Option<String>,
+    pub text: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// What users write into a work item.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ItemDraft {
+    pub kind: Kind,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub assignee_id: Option<Uuid>,
+}
+
+word!(TeamRole { Member => "member", Lead => "lead" });
+word!(Lane {
+    Backlog => "backlog",
+    Ready => "ready",
+    InProgress => "in_progress",
+    Review => "review",
+    Done => "done",
+});
+word!(Kind { Epic => "epic", UserStory => "user_story", Bug => "bug", Task => "task" });
+
+impl Team {
+    fn read(row: &Row) -> db::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            name: row.get("name")?,
+            description: row.get("description")?,
+            version: row.get("version")?,
+        })
+    }
+}
+
+impl Member {
+    fn read(row: &Row) -> db::Result<Self> {
+        Ok(Self {
+            team_id: row.get("team_id")?,
+            id: row.get("id")?,
+            name: row.get("name")?,
+            role: TeamRole::read(row, "role")?,
+            active: State::read(row, "state")? == State::Active,
+        })
+    }
+}
+
+impl Person {
+    fn read(row: &Row) -> db::Result<Self> {
+        Ok(Self { id: row.get("id")?, name: row.get("name")?, email: row.get("email")? })
+    }
+}
+
+impl Project {
+    fn read(row: &Row) -> db::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            name: row.get("name")?,
+            description: row.get("description")?,
+            version: row.get("version")?,
+            updated_at: row.get("updated_at")?,
+        })
+    }
+}
+
+impl Board {
+    fn read(row: &Row) -> db::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            project_id: row.get("project_id")?,
+            name: row.get("name")?,
+            team_id: row.get("team_id")?,
+            version: row.get("version")?,
+        })
+    }
+}
+
+impl LaneCount {
+    fn read(row: &Row) -> db::Result<Self> {
+        Ok(Self { board_id: row.get("board_id")?, lane: Lane::read(row, "lane")?, items: row.get("items")? })
+    }
+}
+
+impl WorkItem {
+    fn read(row: &Row) -> db::Result<Self> {
+        Ok(Self {
+            number: row.get("item_number")?,
+            kind: Kind::read(row, "kind")?,
+            title: row.get("title")?,
+            description: row.get("description")?,
+            lane: Lane::read(row, "lane")?,
+            assignee_id: row.get("assignee_id")?,
+            assignee: row.get("assignee")?,
+            author: row.get("author")?,
+            comments: row.get("comments")?,
+            version: row.get("version")?,
+            created_at: row.get("created_at")?,
+            updated_at: row.get("updated_at")?,
+        })
+    }
+}
+
+impl Comment {
+    fn read(row: &Row) -> db::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            author_id: row.get("author_id")?,
+            author: row.get("author")?,
+            text: row.get("text")?,
+            created_at: row.get("created_at")?,
+        })
+    }
+}
+
+impl Store {
+    // Teams
+
+    /// The teams a user is in.
+    pub async fn roles(&self, user: Uuid) -> Result<HashMap<Uuid, TeamRole>> {
+        const SQL: &str = "SELECT team_id, role FROM team_members WHERE user_id = $1";
+        let rows = self.db.query(SQL, values![user]).await?;
+        rows.iter().map(|row| Ok((row.get("team_id")?, TeamRole::read(row, "role")?))).collect()
+    }
+
+    pub async fn teams(&self) -> Result<Vec<Team>> {
+        const SQL: &str = "SELECT id, name, description, version FROM teams ORDER BY lower(name), id";
+        all(self.db.query(SQL, vec![]).await?, Team::read)
+    }
+
+    /// The members of all teams, the leads first.
+    pub async fn members(&self) -> Result<Vec<Member>> {
+        const SQL: &str = "SELECT m.team_id, u.id, u.name, m.role, u.state
+                           FROM team_members m JOIN users u ON u.id = m.user_id
+                           ORDER BY m.role, lower(u.name), u.id";
+        all(self.db.query(SQL, vec![]).await?, Member::read)
+    }
+
+    pub async fn active_people(&self) -> Result<Vec<Person>> {
+        const SQL: &str = "SELECT id, name, email FROM users WHERE state = 'active' ORDER BY lower(name), id";
+        all(self.db.query(SQL, vec![]).await?, Person::read)
+    }
+
+    pub async fn create_team(&self, name: &str, description: &str) -> ApiResult<Uuid> {
+        const SQL: &str = "INSERT INTO teams (id, name, description) VALUES ($1, $2, $3)";
+        let id = Uuid::new_v4();
+        self.db.execute(SQL, values![id, name, description]).await.map_err(name_taken)?;
+        Ok(id)
+    }
+
+    pub async fn update_team(&self, id: Uuid, version: i64, name: &str, description: &str) -> ApiResult<()> {
+        const SQL: &str = "UPDATE teams SET name = $3, description = $4, version = version + 1
+                           WHERE id = $1 AND version = $2";
+        let changed = self.db.execute(SQL, values![id, version, name, description]).await;
+        current(changed.map_err(name_taken)?)
+    }
+
+    pub async fn delete_team(&self, id: Uuid) -> ApiResult<()> {
+        let mut transaction = self.db.begin().await?;
+        transaction.execute("UPDATE boards SET team_id = NULL WHERE team_id = $1", values![id]).await?;
+        found(transaction.execute("DELETE FROM teams WHERE id = $1", values![id]).await?)?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Adds an active user to a team or changes the role.
+    pub async fn set_member(&self, team: Uuid, user: Uuid, role: TeamRole) -> ApiResult<()> {
+        const UPDATE: &str = "UPDATE team_members SET role = $3 WHERE team_id = $1 AND user_id = $2
+                              AND user_id IN (SELECT id FROM users WHERE state = 'active')";
+        const INSERT: &str = "INSERT INTO team_members (team_id, user_id, role)
+                              SELECT t.id, u.id, $3 FROM teams t CROSS JOIN users u
+                              WHERE t.id = $1 AND u.id = $2 AND u.state = 'active'";
+        let values = values![team, user, role];
+        if self.db.execute(UPDATE, values.clone()).await? > 0 {
+            return Ok(());
+        }
+        match self.db.execute(INSERT, values.clone()).await {
+            // Another request has just added the user, or the user is a member but not active.
+            Err(error) if error.is_unique_violation() => found(self.db.execute(UPDATE, values).await?),
+            added => found(added?),
+        }
+    }
+
+    pub async fn remove_member(&self, team: Uuid, user: Uuid) -> ApiResult<()> {
+        const SQL: &str = "DELETE FROM team_members WHERE team_id = $1 AND user_id = $2";
+        found(self.db.execute(SQL, values![team, user]).await?)
+    }
+
+    // Projects
+
+    pub async fn projects(&self) -> Result<Vec<Project>> {
+        const SQL: &str =
+            "SELECT id, name, description, version, updated_at FROM projects ORDER BY lower(name), id";
+        all(self.db.query(SQL, vec![]).await?, Project::read)
+    }
+
+    pub async fn project(&self, id: Uuid) -> Result<Option<Project>> {
+        const SQL: &str = "SELECT id, name, description, version, updated_at FROM projects WHERE id = $1";
+        let row = self.db.query_one(SQL, values![id]).await?;
+        Ok(row.as_ref().map(Project::read).transpose()?)
+    }
+
+    /// The projects and their teams as pairs of ids.
+    pub async fn project_teams(&self) -> Result<Vec<(Uuid, Uuid)>> {
+        let rows = self.db.query("SELECT project_id, team_id FROM project_teams", vec![]).await?;
+        all(rows, |row| Ok((row.get("project_id")?, row.get("team_id")?)))
+    }
+
+    pub async fn create_project(&self, name: &str, description: &str, teams: &[Uuid]) -> ApiResult<Uuid> {
+        const SQL: &str = "INSERT INTO projects (id, name, description) VALUES ($1, $2, $3)";
+        let id = Uuid::new_v4();
+        let mut transaction = self.db.begin().await?;
+        transaction.execute(SQL, values![id, name, description]).await.map_err(name_taken)?;
+        for team in teams {
+            add_team(&mut transaction, id, *team).await?;
+        }
+        transaction.commit().await?;
+        Ok(id)
+    }
+
+    pub async fn update_project(
+        &self,
+        id: Uuid,
+        version: i64,
+        name: &str,
+        description: &str,
+        teams: &[Uuid],
+    ) -> ApiResult<()> {
+        const SQL: &str =
+            "UPDATE projects SET name = $3, description = $4, version = version + 1, updated_at = {now}
+             WHERE id = $1 AND version = $2";
+        let mut transaction = self.db.begin().await?;
+        // First, because it also locks the project for others who change its teams.
+        let changed = transaction.execute(SQL, values![id, version, name, description]).await;
+        current(changed.map_err(name_taken)?)?;
+        let rows =
+            transaction.query("SELECT team_id FROM project_teams WHERE project_id = $1", values![id]).await?;
+        let before: Vec<Uuid> = all(rows, |row| row.get("team_id"))?;
+        for team in before.iter().filter(|team| !teams.contains(team)) {
+            for statement in [
+                "UPDATE boards SET team_id = NULL WHERE project_id = $1 AND team_id = $2",
+                "DELETE FROM project_teams WHERE project_id = $1 AND team_id = $2",
+            ] {
+                transaction.execute(statement, values![id, team]).await?;
+            }
+        }
+        for team in teams.iter().filter(|team| !before.contains(team)) {
+            add_team(&mut transaction, id, *team).await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    pub async fn delete_project(&self, id: Uuid) -> ApiResult<()> {
+        found(self.db.execute("DELETE FROM projects WHERE id = $1", values![id]).await?)
+    }
+
+    // Boards
+
+    pub async fn boards(&self) -> Result<Vec<Board>> {
+        const SQL: &str =
+            "SELECT id, project_id, name, team_id, version FROM boards ORDER BY lower(name), id";
+        all(self.db.query(SQL, vec![]).await?, Board::read)
+    }
+
+    pub async fn lane_counts(&self) -> Result<Vec<LaneCount>> {
+        const SQL: &str = "SELECT board_id, lane, count(*) AS items FROM work_items GROUP BY board_id, lane";
+        all(self.db.query(SQL, vec![]).await?, LaneCount::read)
+    }
+
+    pub async fn board(&self, id: Uuid) -> Result<Option<Board>> {
+        const SQL: &str = "SELECT id, project_id, name, team_id, version FROM boards WHERE id = $1";
+        let row = self.db.query_one(SQL, values![id]).await?;
+        Ok(row.as_ref().map(Board::read).transpose()?)
+    }
+
+    pub async fn create_board(&self, project: Uuid, name: &str, team: Option<Uuid>) -> ApiResult<Uuid> {
+        const SQL: &str = "INSERT INTO boards (id, project_id, name, team_id) VALUES ($1, $2, $3, $4)";
+        let id = Uuid::new_v4();
+        self.db.execute(SQL, values![id, project, name, team]).await.map_err(name_taken)?;
+        Ok(id)
+    }
+
+    pub async fn update_board(
+        &self,
+        id: Uuid,
+        version: i64,
+        name: &str,
+        team: Option<Uuid>,
+    ) -> ApiResult<()> {
+        const SQL: &str = "UPDATE boards SET name = $3, team_id = $4, version = version + 1
+                           WHERE id = $1 AND version = $2";
+        let changed = self.db.execute(SQL, values![id, version, name, team]).await;
+        current(changed.map_err(name_taken)?)
+    }
+
+    pub async fn delete_board(&self, id: Uuid) -> ApiResult<()> {
+        found(self.db.execute("DELETE FROM boards WHERE id = $1", values![id]).await?)
+    }
+
+    // Work items
+
+    /// In the order of the lanes they are in.
+    pub async fn items(&self, board: Uuid) -> Result<Vec<WorkItem>> {
+        const SQL: &str =
+            "SELECT i.item_number, i.kind, i.title, i.description, i.lane, i.assignee_id, a.name AS assignee,
+                 w.name AS author, i.version, i.created_at, i.updated_at,
+                 (SELECT count(*) FROM work_item_comments c
+                  WHERE c.board_id = i.board_id AND c.item_number = i.item_number) AS comments
+             FROM work_items i LEFT JOIN users a ON a.id = i.assignee_id LEFT JOIN users w ON w.id = i.author_id
+             WHERE i.board_id = $1 ORDER BY i.position, i.item_number";
+        all(self.db.query(SQL, values![board]).await?, WorkItem::read)
+    }
+
+    /// Puts a new item at the end of a lane and returns its number.
+    pub async fn create_item(
+        &self,
+        board: Uuid,
+        author: Uuid,
+        lane: Lane,
+        draft: &ItemDraft,
+    ) -> ApiResult<i64> {
+        let mut transaction = self.db.begin().await?;
+        // It locks the board, so that two new items get different numbers and places.
+        const COUNT: &str = "UPDATE boards SET last_item = last_item + 1 WHERE id = $1";
+        found(transaction.execute(COUNT, values![board]).await?)?;
+        let row = transaction.query_one("SELECT last_item FROM boards WHERE id = $1", values![board]).await?;
+        let number: i64 = row.ok_or(ApiError::NotFound)?.get("last_item")?;
+        let position = end_of(&mut transaction, board, lane).await?;
+        let ItemDraft { kind, title, description, assignee_id } = draft;
+        transaction
+            .execute(
+                "INSERT INTO work_items
+                     (board_id, item_number, kind, title, description, lane, position, assignee_id, author_id)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                values![board, number, kind, title, description, lane, position, assignee_id, author],
+            )
+            .await?;
+        transaction.commit().await?;
+        Ok(number)
+    }
+
+    pub async fn update_item(
+        &self,
+        board: Uuid,
+        number: i64,
+        version: i64,
+        draft: &ItemDraft,
+    ) -> ApiResult<()> {
+        const SQL: &str = "UPDATE work_items SET kind = $4, title = $5, description = $6, assignee_id = $7,
+                               version = version + 1, updated_at = {now}
+                           WHERE board_id = $1 AND item_number = $2 AND version = $3";
+        let ItemDraft { kind, title, description, assignee_id } = draft;
+        let values = values![board, number, version, kind, title, description, assignee_id];
+        current(self.db.execute(SQL, values).await?)
+    }
+
+    /// Moves an item in front of `before`. When that has left the lane meanwhile, or without it, the item
+    /// goes to the end.
+    pub async fn move_item(
+        &self,
+        board: Uuid,
+        number: i64,
+        lane: Lane,
+        before: Option<i64>,
+    ) -> ApiResult<()> {
+        if before == Some(number) {
+            return Ok(());
+        }
+        let mut transaction = self.db.begin().await?;
+        // Changes nothing, but locks the board: places are given one after the other.
+        const LOCK: &str = "UPDATE boards SET last_item = last_item WHERE id = $1";
+        transaction.execute(LOCK, values![board]).await?;
+        let place: Option<i64> = match before {
+            Some(before) => {
+                const SQL: &str =
+                    "SELECT position FROM work_items WHERE board_id = $1 AND item_number = $2 AND lane = $3";
+                let row = transaction.query_one(SQL, values![board, before, lane]).await?;
+                row.map(|row| row.get("position")).transpose()?
+            }
+            None => None,
+        };
+        let position = match place {
+            Some(place) => {
+                const SQL: &str = "UPDATE work_items SET position = position + 1
+                                   WHERE board_id = $1 AND lane = $2 AND position >= $3";
+                transaction.execute(SQL, values![board, lane, place]).await?;
+                place
+            }
+            None => end_of(&mut transaction, board, lane).await?,
+        };
+        // The lane last: MariaDB sees the new value in what follows it.
+        const SQL: &str =
+            "UPDATE work_items SET position = $4, updated_at = CASE WHEN lane = $3 THEN updated_at ELSE {now} END,
+                 lane = $3
+             WHERE board_id = $1 AND item_number = $2";
+        found(transaction.execute(SQL, values![board, number, lane, position]).await?)?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    pub async fn delete_item(&self, board: Uuid, number: i64) -> ApiResult<()> {
+        const SQL: &str = "DELETE FROM work_items WHERE board_id = $1 AND item_number = $2";
+        found(self.db.execute(SQL, values![board, number]).await?)
+    }
+
+    pub async fn comments(&self, board: Uuid, number: i64) -> Result<Vec<Comment>> {
+        const SQL: &str = "SELECT c.id, c.author_id, u.name AS author, c.text, c.created_at
+                           FROM work_item_comments c LEFT JOIN users u ON u.id = c.author_id
+                           WHERE c.board_id = $1 AND c.item_number = $2 ORDER BY c.created_at, c.id";
+        all(self.db.query(SQL, values![board, number]).await?, Comment::read)
+    }
+
+    pub async fn create_comment(&self, board: Uuid, number: i64, author: Uuid, text: &str) -> ApiResult<()> {
+        const SQL: &str =
+            "INSERT INTO work_item_comments (id, board_id, item_number, author_id, text)
+             SELECT $1, board_id, item_number, $4, $5 FROM work_items WHERE board_id = $2 AND item_number = $3";
+        found(self.db.execute(SQL, values![Uuid::new_v4(), board, number, author, text]).await?)
+    }
+}
+
+/// What a deleted user wrote stays, without the name.
+pub(super) async fn forget_user(transaction: &mut Transaction, user: Uuid) -> db::Result<()> {
+    for statement in [
+        "UPDATE work_items SET assignee_id = NULL WHERE assignee_id = $1",
+        "UPDATE work_items SET author_id = NULL WHERE author_id = $1",
+        "UPDATE work_item_comments SET author_id = NULL WHERE author_id = $1",
+    ] {
+        transaction.execute(statement, values![user]).await?;
+    }
+    Ok(())
+}
+
+async fn add_team(transaction: &mut Transaction, project: Uuid, team: Uuid) -> db::Result<()> {
+    // A team that was deleted meanwhile is left out.
+    const SQL: &str =
+        "INSERT INTO project_teams (project_id, team_id) SELECT $1, id FROM teams WHERE id = $2";
+    transaction.execute(SQL, values![project, team]).await?;
+    Ok(())
+}
+
+async fn end_of(transaction: &mut Transaction, board: Uuid, lane: Lane) -> db::Result<i64> {
+    const SQL: &str = "SELECT max(position) AS place FROM work_items WHERE board_id = $1 AND lane = $2";
+    let row = transaction.query_one(SQL, values![board, lane]).await?;
+    let last: Option<i64> = row.map(|row| row.get("place")).transpose()?.flatten();
+    Ok(last.map_or(0, |last| last + 1))
+}
+
+/// For changes that name the version they started from.
+fn current(rows: u64) -> ApiResult<()> {
+    if rows == 0 { Err(ApiError::Outdated) } else { Ok(()) }
+}

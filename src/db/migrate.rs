@@ -16,9 +16,11 @@ pub struct Migration {
     sql: &'static str,
 }
 
-/// In ascending order, without gaps.
-pub const MIGRATIONS: &[Migration] =
-    &[Migration { version: 1, name: "initial", sql: include_str!("../../migrations/0001_initial.sql") }];
+/// In ascending order. A gap may be filled later: what counts is which ones a database has.
+pub const MIGRATIONS: &[Migration] = &[
+    Migration { version: 1, name: "initial", sql: include_str!("../../migrations/0001_initial.sql") },
+    Migration { version: 3, name: "projects", sql: include_str!("../../migrations/0003_projects.sql") },
+];
 
 /// The version of the tables that this program works with.
 pub fn latest() -> i64 {
@@ -50,10 +52,26 @@ impl Migration {
 /// How the tables of the database compare to this program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
-    /// The last migration that is complete.
-    pub current: i64,
+    /// The migrations that are complete, also those that only a newer program knows.
+    pub applied: Vec<i64>,
     /// Migrations of this program that the database lacks.
     pub pending: Vec<&'static str>,
+}
+
+impl Status {
+    fn new(applied: Vec<i64>) -> Self {
+        let missing = MIGRATIONS.iter().filter(|migration| !applied.contains(&migration.version));
+        Self { pending: missing.map(|migration| migration.name).collect(), applied }
+    }
+
+    pub fn current(&self) -> i64 {
+        self.applied.last().copied().unwrap_or(0)
+    }
+
+    /// A newer program has updated the tables.
+    pub fn is_newer(&self) -> bool {
+        self.current() > latest()
+    }
 }
 
 struct Applied {
@@ -76,30 +94,19 @@ impl Applied {
 
 /// Does not change anything.
 pub async fn status(db: &Db) -> anyhow::Result<Status> {
-    let applied = if exists(db, "schema_migrations").await? {
-        applied(db).await?
+    Ok(Status::new(if exists(db, "schema_migrations").await? {
+        applied(db).await?.iter().filter(|row| row.finished).map(|row| row.version).collect()
     } else if exists(db, "_sqlx_migrations").await? {
-        // Version 0.2 had its own table, see `adopt`.
-        return Ok(Status { current: 1, pending: names(1) });
+        // Versions before 0.5 had another table, see `adopt`.
+        former(db).await?.iter().map(|migration| migration.version).collect()
     } else {
         Vec::new()
-    };
-    let current = applied.iter().filter(|row| row.finished).map(|row| row.version).max().unwrap_or(0);
-    Ok(Status { current, pending: names(current) })
-}
-
-fn names(after: i64) -> Vec<&'static str> {
-    MIGRATIONS.iter().filter(|migration| migration.version > after).map(|migration| migration.name).collect()
+    }))
 }
 
 /// Brings the tables up to date. Servers may do this at the same time. A database that is newer than the program is
 /// left alone: the version before an update has to work with the new tables.
 pub async fn run(db: &Db) -> anyhow::Result<()> {
-    run_to(db, latest()).await
-}
-
-/// Applies the migrations up to `target`, for data of an older version.
-pub async fn run_to(db: &Db, target: i64) -> anyhow::Result<()> {
     create_own_tables(db).await?;
     // The transaction holds the lock on this row while other connections change the tables.
     let mut lock = db.begin().await?;
@@ -107,7 +114,7 @@ pub async fn run_to(db: &Db, target: i64) -> anyhow::Result<()> {
 
     adopt(db).await?;
     let applied = applied(db).await?;
-    for migration in MIGRATIONS.iter().filter(|migration| migration.version <= target) {
+    for migration in MIGRATIONS {
         let known = applied.iter().find(|row| row.version == migration.version);
         if let Some(known) = known {
             ensure!(
@@ -177,20 +184,28 @@ async fn apply(db: &Db, migration: &Migration, done: i64) -> anyhow::Result<()> 
     Ok(())
 }
 
-/// Takes over a PostgreSQL database of version 0.2, whose tables are those of the first migration.
+/// Takes over a PostgreSQL database of a version before 0.5, which had another table for its migrations.
 async fn adopt(db: &Db) -> anyhow::Result<()> {
     if db.kind() != Kind::Postgres || !exists(db, "_sqlx_migrations").await? || !applied(db).await?.is_empty()
     {
         return Ok(());
     }
-    let first = &MIGRATIONS[0];
-    db.execute(
-        "INSERT INTO schema_migrations (version, name, checksum, statements, started_at, finished_at)
-         VALUES ($1, $2, $3, 0, {now}, {now})",
-        values![first.version, first.name, first.checksum()],
-    )
-    .await?;
+    for migration in former(db).await? {
+        db.execute(
+            "INSERT INTO schema_migrations (version, name, checksum, statements, started_at, finished_at)
+             VALUES ($1, $2, $3, 0, {now}, {now})",
+            values![migration.version, migration.name, migration.checksum()],
+        )
+        .await?;
+    }
     Ok(())
+}
+
+/// The migrations that a version before 0.5 has applied.
+async fn former(db: &Db) -> Result<Vec<&'static Migration>> {
+    let rows = db.query("SELECT version FROM _sqlx_migrations WHERE success", vec![]).await?;
+    let versions = rows.iter().map(|row| row.get("version")).collect::<Result<Vec<i64>>>()?;
+    Ok(MIGRATIONS.iter().filter(|migration| versions.contains(&migration.version)).collect())
 }
 
 /// Leaves the first migration after some of its statements, as a server that loses its power.
@@ -250,8 +265,8 @@ mod tests {
 
     #[test]
     fn migrations_are_numbered_and_their_statements_are_found() {
-        for (index, migration) in (1i64..).zip(MIGRATIONS) {
-            assert_eq!(migration.version, index);
+        assert!(MIGRATIONS.is_sorted_by(|first, second| first.version < second.version));
+        for migration in MIGRATIONS {
             for statement in migration.statements() {
                 assert!(!statement.contains("--") && !statement.ends_with(';'), "{statement}");
                 for kind in [Kind::Postgres, Kind::MariaDb, Kind::Mssql, Kind::Oracle] {

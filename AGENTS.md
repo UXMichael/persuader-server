@@ -21,8 +21,9 @@ src/                  the server (axum)
                       session.rs (who sends a request: `Caller`, `Active`, `Admin`), device.rs (sign-in of tools)
   api.rs              JSON interface below /api/v1
   profiles.rs         checks a profile against the config schema of persuader
+  projects.rs         teams, projects, boards and work items: who may see and change what (`Rights`)
   db/                 one interface to PostgreSQL, MariaDB, SQL Server and Oracle; migrate.rs applies migrations/
-  store.rs            all SQL, written once for all databases
+  store.rs, store/    all SQL, written once for all databases
   tests.rs            whole requests, each test with a database of its own
 crates/persuader-client/
                       for every persuader tool: sign-in through the browser, `servers.json` with the tokens, requests
@@ -63,6 +64,10 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   database. `compose.public.yaml` has no default passwords.
 - New accounts wait for an administrator, because anybody can have an account at GitHub, GitLab or Google.
   Only an email address that the provider has confirmed can make somebody an administrator.
+- Every request for a project, board or work item goes through `open_project` or `open_board`: who is in none of
+  its teams gets "not found". Lanes and kinds are those of `core/crates/persuader-boards`.
+- SQL is kept simple, because other databases than PostgreSQL are planned: no arrays, triggers or partial indexes,
+  and no table that `ON DELETE CASCADE` reaches in two ways.
 - Accounts of several providers are connected only by the signed-in user, never by the email address.
 - Requests with the session cookie that change something need the header `x-persuader-request`.
 - A profile can name programs (MCP servers) and approval rules. A tool that uses profiles must ask its user before

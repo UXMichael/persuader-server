@@ -1,5 +1,5 @@
-import { Badge, Button, NavBar, Notice, Panel, Select } from "@uxmichael/glut";
-import { useCallback, useEffect, useState } from "react";
+import { Badge, Button, LabelsProvider, NavBar, Notice, Panel, Select } from "@uxmichael/glut";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ApiFailure,
   chooseServer,
@@ -15,11 +15,14 @@ import {
 import { asFailure, navigate, useAddress, useFailureText } from "./hooks";
 import { LANGUAGES, setLanguage, useTexts, type Language } from "./i18n";
 import { AccountPage } from "./pages/AccountPage";
+import { BoardPage } from "./pages/BoardPage";
 import { ConnectPage } from "./pages/ConnectPage";
 import { LoginPage } from "./pages/LoginPage";
 import { ProfilesPage } from "./pages/ProfilesPage";
+import { ProjectPage, ProjectsPage } from "./pages/ProjectsPage";
 import { ProvidersPage } from "./pages/ProvidersPage";
 import { ServerPage } from "./pages/ServerPage";
+import { TeamsPage } from "./pages/TeamsPage";
 import { UsersPage } from "./pages/UsersPage";
 
 type State =
@@ -71,27 +74,42 @@ export function App() {
     await load();
   };
 
+  const labels = useMemo(
+    () => ({
+      drawer: { close: t("close") },
+      kanbanBoard: {
+        empty: t("boards.empty"),
+        keys: t("boards.keys"),
+        moved: (card: string, lane: string) => t("boards.moved", { card, lane }),
+      },
+      typeahead: { noMatch: t("noMatch"), more: (count: number) => t("moreMatches", { count }) },
+    }),
+    [t],
+  );
+
   return (
-    <div className="g-root app">
-      {state.kind === "signed-in" ? (
-        <SignedIn {...state} onReload={load} onLeave={leave} onLeaveServer={leaveServer} />
-      ) : (
-        <>
-          <NavBar brand={t("brand")} label={t("nav.label")}>
-            <div className="nav-end">
-              <LanguageSelect />
-            </div>
-          </NavBar>
-          <main className="page page--narrow">
-            {state.kind === "failed" && (
-              <Failed failure={state.failure} onRetry={load} onLeaveServer={isDesktop ? leaveServer : undefined} />
-            )}
-            {state.kind === "no-server" && <ServerPage onConnected={load} />}
-            {state.kind === "signed-out" && <LoginPage providers={state.info.providers} />}
-          </main>
-        </>
-      )}
-    </div>
+    <LabelsProvider value={labels}>
+      <div className="g-root app">
+        {state.kind === "signed-in" ? (
+          <SignedIn {...state} onReload={load} onLeave={leave} onLeaveServer={leaveServer} />
+        ) : (
+          <>
+            <NavBar brand={t("brand")} label={t("nav.label")}>
+              <div className="nav-end">
+                <LanguageSelect />
+              </div>
+            </NavBar>
+            <main className="page page--narrow">
+              {state.kind === "failed" && (
+                <Failed failure={state.failure} onRetry={load} onLeaveServer={isDesktop ? leaveServer : undefined} />
+              )}
+              {state.kind === "no-server" && <ServerPage onConnected={load} />}
+              {state.kind === "signed-out" && <LoginPage providers={state.info.providers} />}
+            </main>
+          </>
+        )}
+      </div>
+    </LabelsProvider>
   );
 }
 
@@ -147,6 +165,8 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
 
   const items = [
     { value: "", label: t("nav.profiles") },
+    { value: "projects", label: t("nav.projects") },
+    { value: "teams", label: t("nav.teams") },
     ...(isAdmin
       ? [
           { value: "users", label: t("nav.users") },
@@ -159,6 +179,9 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
   const page = () => {
     if (!isActive) return <Waiting me={me} onRetry={onReload} />;
     if (area === "connect" && !isDesktop) return <ConnectPage me={me} parameters={address.searchParams} />;
+    if (area === "projects") return id ? <ProjectPage key={id} id={id} /> : <ProjectsPage me={me} />;
+    if (area === "boards" && id) return <BoardPage key={id} id={id} me={me} />;
+    if (area === "teams") return <TeamsPage me={me} />;
     if (area === "account") return <AccountPage me={me} providers={info.providers} />;
     if (area === "providers" && isAdmin) return <ProvidersPage />;
     if (area === "users" && isAdmin) {
@@ -176,7 +199,7 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
         brand={t("brand")}
         label={t("nav.label")}
         items={isActive ? items : []}
-        value={area === "connect" ? null : area}
+        value={area === "connect" ? null : area === "boards" ? "projects" : area}
         onChange={(value) => navigate(`/${value}`)}
       >
         <div className="nav-end">
@@ -193,7 +216,7 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
           </Button>
         </div>
       </NavBar>
-      <main className="page">
+      <main className={area === "boards" ? "page page--wide" : "page"}>
         {loginError && <LoginError reason={loginError} />}
         {page()}
         <p className="version muted">persuader-server {info.version}</p>

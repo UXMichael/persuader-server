@@ -15,21 +15,29 @@ static SCHEMA: LazyLock<Result<jsonschema::Validator>> = LazyLock::new(|| {
     jsonschema::draft202012::new(&schema).map_err(|error| anyhow!("the config schema is wrong: {error}"))
 });
 
-pub fn check(name: &str, description: &str, config: &Value) -> ApiResult<()> {
-    let issue = |path: &str, message: String| Issue { path: path.into(), message };
+/// Also for teams, projects and boards.
+pub fn check_names(name: &str, description: &str) -> Vec<Issue> {
     let mut issues = Vec::new();
     if name.is_empty() || name.chars().count() > MAX_NAME {
-        issues.push(issue("name", format!("Must have 1 to {MAX_NAME} characters.")));
+        issues.push(Issue { path: "name".into(), message: format!("Must have 1 to {MAX_NAME} characters.") });
     }
     if description.chars().count() > MAX_DESCRIPTION {
-        issues.push(issue("description", format!("Must have at most {MAX_DESCRIPTION} characters.")));
+        issues.push(Issue {
+            path: "description".into(),
+            message: format!("Must have at most {MAX_DESCRIPTION} characters."),
+        });
     }
+    issues
+}
+
+pub fn check(name: &str, description: &str, config: &Value) -> ApiResult<()> {
+    let mut issues = check_names(name, description);
     let schema = SCHEMA.as_ref().map_err(|error| anyhow!("{error:#}"))?;
     issues.extend(
         schema
             .iter_errors(config)
             .take(MAX_ISSUES)
-            .map(|error| issue(&error.instance_path().to_string(), error.to_string())),
+            .map(|error| Issue { path: error.instance_path().to_string(), message: error.to_string() }),
     );
     find_keys(config, "", &mut issues);
     if issues.is_empty() { Ok(()) } else { Err(ApiError::Invalid(issues)) }

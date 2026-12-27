@@ -202,7 +202,7 @@ async fn transactions_are_taken_back_and_their_locks_released() {
 async fn servers_update_the_tables_at_the_same_time() {
     let db = empty().await;
     let before = migrate::status(&db).await.unwrap();
-    assert_eq!((before.current, before.pending.len()), (0, migrate::MIGRATIONS.len()));
+    assert_eq!((before.current(), before.pending.len()), (0, migrate::MIGRATIONS.len()));
     let servers = (0..4).map(|_| {
         let db = db.clone();
         tokio::spawn(async move { migrate::run(&db).await })
@@ -211,7 +211,7 @@ async fn servers_update_the_tables_at_the_same_time() {
         server.await.unwrap().unwrap();
     }
     let after = migrate::status(&db).await.unwrap();
-    assert_eq!((after.current, after.pending.len()), (migrate::latest(), 0));
+    assert_eq!((after.current(), after.pending.len()), (migrate::latest(), 0));
 }
 
 #[tokio::test]
@@ -222,8 +222,26 @@ async fn an_interrupted_update_goes_on_where_it_stopped() {
         return;
     }
     migrate::stop_after(&db, 3).await.unwrap();
-    assert_eq!(migrate::status(&db).await.unwrap().current, 0);
+    assert_eq!(migrate::status(&db).await.unwrap().current(), 0);
     migrate::run(&db).await.unwrap();
-    assert_eq!(migrate::status(&db).await.unwrap().current, migrate::latest());
+    assert_eq!(migrate::status(&db).await.unwrap().current(), migrate::latest());
     db.query("SELECT * FROM profiles", vec![]).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_database_of_a_version_before_0_5_is_taken_over() {
+    let db = empty().await;
+    if db.kind() != Kind::Postgres {
+        return;
+    }
+    db.execute("CREATE TABLE _sqlx_migrations (version {long}, success {bool})", vec![]).await.unwrap();
+    db.execute("INSERT INTO _sqlx_migrations VALUES (1, true), (3, false)", vec![]).await.unwrap();
+    let status = migrate::status(&db).await.unwrap();
+    assert_eq!((status.current(), status.pending), (1, vec!["projects"]));
+    db.execute("UPDATE _sqlx_migrations SET success = true", vec![]).await.unwrap();
+    assert!(migrate::status(&db).await.unwrap().pending.is_empty());
+    // Its tables are there already, so nothing is created.
+    migrate::run(&db).await.unwrap();
+    let status = migrate::status(&db).await.unwrap();
+    assert_eq!((status.current(), status.pending.len()), (3, 0));
 }

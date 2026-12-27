@@ -1,4 +1,4 @@
-//! persuader-server: users, sign-in and environment profiles for the persuader tools.
+//! persuader-server: users, sign-in, environment profiles, projects and boards for the persuader tools.
 //!
 //! The server keeps nothing in memory that another one would need. Everything is in the database, also sessions
 //! and sign-ins under way, so any number of servers with the same database can run behind a load balancer.
@@ -9,6 +9,7 @@ mod config;
 mod db;
 mod error;
 mod profiles;
+mod projects;
 mod secret;
 mod store;
 #[cfg(test)]
@@ -75,7 +76,7 @@ async fn main() -> Result<()> {
         status.pending.is_empty(),
         "the tables of the database are out of date, run `persuader-server migrate`"
     );
-    if status.current > migrate::latest() {
+    if status.is_newer() {
         tracing::warn!(
             "the database was updated by a newer version of persuader-server, update this one, too"
         );
@@ -111,7 +112,7 @@ async fn main() -> Result<()> {
 
 async fn update_tables(db: &Db, check: bool) -> Result<()> {
     let before = migrate::status(db).await?;
-    println!("{}, tables at version {}", db.kind().label(), before.current);
+    println!("{}, tables at version {}", db.kind().label(), before.current());
     if before.pending.is_empty() {
         println!("up to date");
     } else if check {
@@ -128,7 +129,10 @@ fn router(app: App) -> Router {
         // The pages of the interface have addresses of their own.
         .fallback(ServeFile::new(app.options.web_dir.join("index.html")));
     let header = |name, value| SetResponseHeaderLayer::overriding(name, HeaderValue::from_static(value));
-    let dynamic = api::router().merge(auth::router()).layer(header(header::CACHE_CONTROL, "no-store"));
+    let dynamic = api::router()
+        .merge(projects::router())
+        .merge(auth::router())
+        .layer(header(header::CACHE_CONTROL, "no-store"));
     Router::new()
         .merge(dynamic)
         .fallback_service(web)

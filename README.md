@@ -6,6 +6,7 @@ have and keep environment profiles here, for example one for planning and one fo
 servers. Administrators manage the users and their profiles.
 
 - **Server** with a JSON interface and a web interface, in German and English
+- **Projects** with teams and Kanban boards, see [below](#projects-teams-and-boards)
 - **Desktop app** for Windows, macOS (Apple Silicon) and Linux with the same interface
 - **Sign-in** with GitHub, GitLab, Google and Keycloak
 - **Databases**: PostgreSQL, MariaDB, SQL Server and Oracle
@@ -102,6 +103,22 @@ As environment variable, in `.env` or on the command line (`--listen`, ...); `ca
 | `PERSUADER_SERVER_KEYCLOAK` | `false` | offer Keycloak |
 | `..._URL` of a provider | public address | your own GitLab, GitHub Enterprise or Keycloak realm |
 | `..._CLIENT_ID`, `..._CLIENT_SECRET` of a provider | | what the provider gave you; the secret only as a variable |
+
+## Projects, teams and boards
+
+A project belongs to one or more teams and has any number of Kanban boards, with the lanes and kinds of work items
+that boards of persuader have. Everybody can move, change, assign and comment on the work items of their projects.
+
+| | Administrator | Lead of a team | Member of a team |
+|---|---|---|---|
+| See projects and work on their boards | all | of the own teams | of the own teams |
+| Create and change projects and boards, delete boards | all | of the own team | |
+| Add and remove members, choose leads | all teams | the own team | |
+| Create and delete teams, delete projects | yes | | |
+
+Leads see the names and email addresses of all active users, to find new members. The page of a board asks for the
+changes of others every ten seconds. The agents of persuader do not work on these boards yet; its own boards stay
+separate until then.
 
 ## Databases
 

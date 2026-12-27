@@ -1,7 +1,12 @@
-//! Everything the server keeps in the database. All SQL is here, written for every database that `db` knows.
+//! Everything the server keeps in the database. All SQL is here and in `store/`, written for every database that
+//! `db` knows.
+
+mod projects;
+
+pub use projects::*;
 
 use crate::{
-    db::{self, Db, Row, ToValue, Transaction, Value as DbValue},
+    db::{self, Db, Row, Transaction},
     error::{ApiError, ApiResult},
     secret::{hash, random},
     values,
@@ -111,20 +116,21 @@ pub struct Profile {
 macro_rules! word {
     ($type:ty { $($variant:ident => $word:literal),* $(,)? }) => {
         impl $type {
-            fn read(row: &Row, column: &str) -> db::Result<Self> {
+            fn read(row: &$crate::db::Row, column: &str) -> $crate::db::Result<Self> {
                 match row.get::<String>(column)?.as_str() {
                     $($word => Ok(Self::$variant),)*
-                    _ => Err(db::Error::new(format!("the column {column} has an unknown word"))),
+                    _ => Err($crate::db::Error::new(format!("the column {column} has an unknown word"))),
                 }
             }
         }
-        impl ToValue for $type {
-            fn to_value(&self) -> DbValue {
+        impl $crate::db::ToValue for $type {
+            fn to_value(&self) -> $crate::db::Value {
                 match self { $(Self::$variant => $word.to_value(),)* }
             }
         }
     };
 }
+use word;
 
 word!(Role { User => "user", Admin => "admin" });
 word!(State { Pending => "pending", Active => "active", Blocked => "blocked" });
@@ -327,7 +333,11 @@ impl Store {
     }
 
     pub async fn delete_user(&self, id: Uuid) -> ApiResult<()> {
-        found(self.db.execute("DELETE FROM users WHERE id = $1", values![id]).await?)
+        let mut transaction = self.db.begin().await?;
+        projects::forget_user(&mut transaction, id).await?;
+        found(transaction.execute("DELETE FROM users WHERE id = $1", values![id]).await?)?;
+        transaction.commit().await?;
+        Ok(())
     }
 
     // Sessions
