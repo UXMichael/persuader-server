@@ -96,6 +96,7 @@ As environment variable, in `.env` or on the command line (`--listen`, ...); `ca
 | `PERSUADER_SERVER_LISTEN` | `127.0.0.1:8420` | address and port |
 | `PERSUADER_SERVER_PUBLIC_URL` | `http://localhost:8420` | address in the browser, without a path |
 | `PERSUADER_SERVER_ADMINS` | | email addresses of administrators, separated by commas |
+| `PERSUADER_SERVER_DEVICE_KEYS` | `false` | bind the tokens of tools to their device, see "Security of the connection" |
 | `PERSUADER_SERVER_WEB_DIR` | `web/dist` | the built web interface |
 | `PERSUADER_SERVER_GITHUB`, `_GITLAB`, `_GOOGLE` | `true` | offer this provider |
 | `PERSUADER_SERVER_KEYCLOAK` | `false` | offer Keycloak |
@@ -118,12 +119,31 @@ Leads see the names and email addresses of all active users, to find new members
 changes of others every ten seconds. The agents of persuader do not work on these boards yet; its own boards stay
 separate until then.
 
+## Security of the connection
+
+- **Encryption**: the persuader tools connect with HTTPS and TLS 1.3 only. Without HTTPS they reach a server on their
+  own computer (`localhost`) and no other, also not in the own network. The certificate must be one that the
+  computer trusts; for a certificate authority of your own, install it in the system.
+- **Tokens**: a tool keeps its token in the keychain of the system (Windows Credential Manager, macOS Keychain,
+  Secret Service on Linux). Where there is none, for example in WSL, it stays in `~/.persuader/servers.json`, which
+  only you can read. macOS asks once for every tool whether it may read the entry.
+- **Device keys**, off by default: with `PERSUADER_SERVER_DEVICE_KEYS=true`, every tool makes a key of its own when it
+  signs in and signs each request with it (DPoP, RFC 9449). A copied token alone is worth nothing then. Programs
+  that run with your account on your computer could still use the key.
+
+After turning device keys on, all tools have to sign in again; browsers are not affected. Set the option the same on
+all servers. Tokens that are bound to a key need it also after the option was turned off. Tools must reach the server
+under its public address, and before version 0.2 of `persuader-client` they cannot use device keys.
+
 ## Behind a proxy and with several servers
 
 The server speaks HTTP; a proxy in front brings HTTPS. With Caddy:
 
 ```
 persuader.example.com {
+    tls {
+        protocols tls1.3
+    }
     reverse_proxy localhost:8420 localhost:8421 {
         health_uri /health
     }

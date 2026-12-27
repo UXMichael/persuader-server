@@ -51,7 +51,7 @@
     "title": "Mit einem Server verbinden",
     "subtitle": "Du meldest dich in deinem Browser an.",
     "url": "Adresse des Servers",
-    "urlHint": "Ohne https nur im eigenen Netz.",
+    "urlHint": "Ohne https nur auf diesem Computer (localhost).",
     "connect": "Verbinden",
     "known": "Bekannte Server",
     "signedIn": "Angemeldet",

@@ -18,6 +18,7 @@ use anyhow::{Context, Result};
 use axum::{
     Router,
     http::{HeaderValue, header},
+    response::Response,
 };
 use clap::Parser;
 use config::Options;
@@ -63,6 +64,9 @@ async fn main() -> Result<()> {
     let store = Store::connect(&options.database_url).await?;
     let app = App::new(store.clone(), options)?;
     app.auth.log_state(&app.options.public_url);
+    if app.options.refused_by_tools() {
+        tracing::warn!("persuader tools do not connect to {}: they need https", app.options.public_url);
+    }
     if !app.options.web_dir.join("index.html").is_file() {
         tracing::warn!(
             "no web interface in {}: build it with `pnpm --dir web build`",
@@ -98,9 +102,14 @@ fn router(app: App) -> Router {
         .merge(projects::router())
         .merge(auth::router())
         .layer(header(header::CACHE_CONTROL, "no-store"));
+    // From now on browsers come with HTTPS only, also when somebody types http://.
+    let transport = app.options.https().then(|| HeaderValue::from_static("max-age=31536000"));
     Router::new()
         .merge(dynamic)
         .fallback_service(web)
+        .layer(SetResponseHeaderLayer::overriding(header::STRICT_TRANSPORT_SECURITY, move |_: &Response| {
+            transport.clone()
+        }))
         .layer(header(header::CONTENT_SECURITY_POLICY, CSP))
         .layer(header(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
         .layer(header(header::REFERRER_POLICY, "no-referrer"))

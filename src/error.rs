@@ -21,6 +21,8 @@ pub struct Issue {
 #[derive(Debug)]
 pub enum ApiError {
     SignInRequired,
+    /// The clocks of tool and server are too far apart; the answer has the time of the server.
+    ProofExpired,
     /// The account waits for an administrator or is blocked.
     NotActive,
     Forbidden,
@@ -46,6 +48,16 @@ impl IntoResponse for ApiError {
         use ApiError::*;
         let (status, code, message) = match self {
             SignInRequired => (StatusCode::UNAUTHORIZED, "sign_in_required", "Sign in first."),
+            ProofExpired => {
+                let body =
+                    json!({ "error": "proof_expired", "message": "The clock of this device is wrong." });
+                // persuader-client reads these and tries again.
+                let headers = [
+                    ("x-persuader-proof", "expired".to_owned()),
+                    ("date", chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT").to_string()),
+                ];
+                return (StatusCode::UNAUTHORIZED, headers, Json(body)).into_response();
+            }
             NotActive => {
                 (StatusCode::FORBIDDEN, "not_active", "An administrator has to activate the account.")
             }

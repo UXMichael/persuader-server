@@ -9,6 +9,7 @@
 mod device;
 mod github;
 mod oidc;
+mod proof;
 mod session;
 
 pub use session::{Active, Admin, Caller};
@@ -195,7 +196,7 @@ async fn start(
     };
     let url = app.auth.authorize_url(provider, &request).await?;
     app.store.start_login(&state, &browser, &attempt).await?;
-    Ok((url, set_cookie(LOGIN_COOKIE, &browser, 600, app.options.secure_cookies())?))
+    Ok((url, set_cookie(LOGIN_COOKIE, &browser, 600, app.options.https())?))
 }
 
 #[derive(Deserialize)]
@@ -255,7 +256,7 @@ async fn finish(app: &App, id: &str, query: CallbackQuery, headers: &HeaderMap) 
         return Err(ApiError::BadRequest("blocked"));
     }
     let (token, _) = app.store.create_session(user.id, SessionKind::Web, &browser_name(headers)).await?;
-    let secure = app.options.secure_cookies();
+    let secure = app.options.https();
     let mut response = Redirect::to(&attempt.return_to).into_response();
     // The cookie ends with the session in the database at the latest.
     response.headers_mut().append(header::SET_COOKIE, set_cookie(SESSION_COOKIE, &token, 7 * 86400, secure)?);

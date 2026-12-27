@@ -1,6 +1,6 @@
 //! Signs in through the user's browser; `src/auth/device.rs` of the server describes the steps.
 
-use crate::{Server, http};
+use crate::{DeviceKey, Server, http, send_with_key};
 use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rand::{TryRngCore, rngs::OsRng};
@@ -22,7 +22,7 @@ const PAGE: &str = "<!doctype html><meta charset=utf-8><title>persuader</title>\
     <h1>persuader</h1><p>Angemeldet. Du kannst dieses Fenster schlie&szlig;en.\
     <p>Signed in. You can close this window.";
 
-fn random() -> Result<String> {
+pub(crate) fn random() -> Result<String> {
     let mut bytes = [0u8; 32];
     OsRng.try_fill_bytes(&mut bytes)?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
@@ -31,6 +31,7 @@ fn random() -> Result<String> {
 /// Signs in to the server at `url`. `name` is the tool in the user's list of devices, `open` opens a page in
 /// the browser. Dropping the future gives up.
 pub async fn login(url: &Url, name: &str, open: impl FnOnce(&Url) -> Result<()>) -> Result<Server> {
+    let key = if wants_key(url).await? { Some(DeviceKey::new()?) } else { None };
     let listener = TcpListener::bind("127.0.0.1:0").await.context("could not wait for the browser")?;
     let (state, verifier) = (random()?, random()?);
     let mut page = url.join("/connect")?;
@@ -46,17 +47,31 @@ pub async fn login(url: &Url, name: &str, open: impl FnOnce(&Url) -> Result<()>)
     struct Token {
         token: String,
     }
-    let response = http()?
-        .post(url.join("/api/v1/device/token")?)
-        .json(&json!({ "code": code, "verifier": verifier }))
-        .send()
-        .await
-        .with_context(|| format!("could not reach {url}"))?;
+    let request =
+        http()?.post(url.join("/api/v1/device/token")?).json(&json!({ "code": code, "verifier": verifier }));
+    let response = match &key {
+        Some(key) => send_with_key(request, key, None).await,
+        None => request.send().await.map_err(Into::into),
+    };
+    let response = response.with_context(|| format!("could not reach {url}"))?;
     if !response.status().is_success() {
         bail!("the server refused the sign-in ({})", response.status());
     }
     let Token { token } = response.json().await.context("the server sent no token")?;
-    Ok(Server { url: url.clone(), token: Some(token) })
+    Ok(Server::new(url.clone(), Some(token), key))
+}
+
+/// Whether the server binds tokens to a device key. Servers before version 0.6 do not say.
+async fn wants_key(url: &Url) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct Info {
+        #[serde(default)]
+        device_keys: bool,
+    }
+    let response = http()?.get(url.join("/api/v1/info")?).send().await;
+    let response = response.with_context(|| format!("could not reach {url}"))?;
+    let info: Info = response.json().await.with_context(|| format!("{url} is no persuader-server"))?;
+    Ok(info.device_keys)
 }
 
 /// Other programs and pages can call the port, too: only the right state counts.
@@ -119,12 +134,15 @@ mod tests {
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = Url::parse(&format!("http://{}", server.local_addr().unwrap())).unwrap();
         tokio::spawn(async move {
-            let (mut stream, _) = server.accept().await.unwrap();
-            let mut request = vec![0; 4096];
-            let _ = stream.read(&mut request).await;
-            let body = r#"{"token":"t"}"#;
-            let answer = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
-            stream.write_all(answer.as_bytes()).await.unwrap();
+            for body in [r#"{"name":"persuader-server"}"#, r#"{"token":"t"}"#] {
+                let (mut stream, _) = server.accept().await.unwrap();
+                let mut request = vec![0; 4096];
+                let _ = stream.read(&mut request).await;
+                let length = body.len();
+                let answer =
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}");
+                stream.write_all(answer.as_bytes()).await.unwrap();
+            }
         });
         let result = login(&url, "Test tool", |page| {
             let value = |name: &str| page.query_pairs().find(|(key, _)| key == name).unwrap().1.into_owned();

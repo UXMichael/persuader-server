@@ -51,7 +51,7 @@
     "title": "Connect to a server",
     "subtitle": "You sign in in your browser.",
     "url": "Address of the server",
-    "urlHint": "Without https only in your own network.",
+    "urlHint": "Without https only on this computer (localhost).",
     "connect": "Connect",
     "known": "Known servers",
     "signedIn": "Signed in",

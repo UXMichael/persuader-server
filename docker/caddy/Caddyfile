@@ -1,5 +1,8 @@
 # See compose.public.yaml. Caddy gets the certificate for the domain by itself.
 {$PERSUADER_DOMAIN} {
+	tls {
+		protocols tls1.3
+	}
 	# Of Keycloak only what signing in to the test realm needs, never the admin console or the realm `master`.
 	@keycloak path /keycloak/realms/persuader/* /keycloak/resources/*
 	handle @keycloak {
