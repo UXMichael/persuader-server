@@ -1,6 +1,7 @@
 //! The persuader-servers of a user, for every persuader tool: signing in through the browser, the tokens and
 //! the requests. A user can have several servers.
 
+pub mod extensions;
 pub mod knowledge;
 mod login;
 mod servers;

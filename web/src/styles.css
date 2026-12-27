@@ -203,3 +203,23 @@ p.muted,
   color: var(--brand-strong);
   overflow-wrap: break-word;
 }
+
+/* What an extension contains. */
+.contents {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.contents > div {
+  min-width: 0;
+}
+
+.contents dt {
+  font-weight: 600;
+}
+
+.contents dd {
+  margin: var(--space-1) 0 0;
+}

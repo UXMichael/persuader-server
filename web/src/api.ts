@@ -120,6 +120,38 @@ export interface FoundPassage {
   similarity: number | null;
 }
 
+/** A package that the tools can install, as the server read it from its files. */
+export interface Extension {
+  name: string;
+  /** Written by its author, so untrusted. */
+  contents: {
+    version: string;
+    description: string;
+    requires: string;
+    mcp_servers: object;
+    profiles: object;
+    hooks: { before_tool: object[]; after_tool: object[] };
+    commands: string[];
+    skills: string[];
+    prompts: string[];
+    /** Keys of the manifest that have no effect. */
+    unknown: string[];
+  };
+  bytes: number;
+  everyone: boolean;
+  /** The ids; empty for those who are no administrators. */
+  teams: string[];
+  version: number;
+  updated_at: string;
+}
+
+export interface ExtensionFile {
+  /** In the folder of the extension, with `/`. */
+  path: string;
+  /** Base64. */
+  content: string;
+}
+
 export interface Server {
   id: string;
   name: string;
@@ -352,6 +384,17 @@ export const deleteDocument = (key: string, id: string) => call<null>("DELETE", 
 export const documentUrl = (key: string, id: string) => `${topicPath(key)}/documents/${id}`;
 export const searchKnowledge = (topics: string[], query: string) =>
   call<{ semantic: boolean; passages: FoundPassage[] }>("POST", `${v1}/knowledge/search`, { topics, query });
+
+export const listExtensions = () => call<Extension[]>("GET", `${v1}/extensions`);
+/** Nobody but administrators sees it before it is offered. */
+export const createExtension = (files: ExtensionFile[]) => call<Extension>("POST", `${v1}/extensions`, { files });
+const extensionPath = (name: string) => `${v1}/extensions/${encodeURIComponent(name)}`;
+/** These two fail with `outdated` when the extension is not at `version` any more. */
+export const replaceExtension = (name: string, version: number, files: ExtensionFile[]) =>
+  call<Extension>("PUT", `${extensionPath(name)}/files`, { version, files });
+export const offerExtension = (name: string, version: number, everyone: boolean, teams: string[]) =>
+  call<Extension>("PUT", extensionPath(name), { version, everyone, teams });
+export const deleteExtension = (name: string) => call<null>("DELETE", extensionPath(name));
 
 export const getDirectory = () => call<Directory>("GET", `${v1}/directory`);
 export const listTeams = () => call<Team[]>("GET", `${v1}/teams`);

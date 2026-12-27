@@ -213,6 +213,80 @@ test("a new topic opens, takes documents and is searched by itself", async () =>
   expect(fake.calls.at(-1)![1]).toEqual({ topics: ["tax-rules"], query: "vat rate" });
 });
 
+const EXTENSION = {
+  name: "kit",
+  contents: {
+    version: "1.0.0",
+    description: "Tools",
+    requires: "",
+    mcp_servers: { db: { command: "node", args: ["\u202eserver.js"] } },
+    profiles: {},
+    hooks: { before_tool: [], after_tool: [] },
+    commands: ["go"],
+    skills: [],
+    prompts: [],
+    unknown: [],
+  },
+  bytes: 1200,
+  everyone: false,
+  teams: [] as string[],
+  version: 1,
+  updated_at: DATE,
+};
+
+test("an administrator uploads an extension and offers it to a team", async () => {
+  let extensions: (typeof EXTENSION)[] = [];
+  fake.routes["GET /api/v1/extensions"] = () => ({ body: extensions });
+  const team = { id: "t1", name: "Developers", description: "", version: 1, members: [], manage: true };
+  fake.routes["GET /api/v1/teams"] = () => ({ body: [team] });
+  let uploads = 0;
+  fake.routes["POST /api/v1/extensions"] = () => {
+    if (uploads++ === 0) return { status: 422, body: { error: "invalid", issues: [{ path: "files", message: "no manifest" }] } };
+    extensions = [EXTENSION];
+    return { status: 201, body: EXTENSION };
+  };
+  fake.routes["PUT /api/v1/extensions/kit"] = () => {
+    extensions = [{ ...EXTENSION, teams: ["t1"], version: 2 }];
+    return { body: extensions[0] };
+  };
+  window.history.replaceState(null, "", "/extensions");
+  render(<App />);
+  const input = await screen.findByLabelText<HTMLInputElement>("Upload extension", { selector: "input" });
+  const file = (path: string) =>
+    Object.defineProperty(new File(["ä"], path.split("/").at(-1)!), "webkitRelativePath", { value: path });
+  const folder = [file("kit/extension.json"), file("kit/commands/go.md"), file("kit/.git/config")];
+  await user.upload(input, folder);
+  expect(await screen.findByText("no manifest")).toBeTruthy();
+  await user.upload(input, folder);
+  const entry = within(await screen.findByRole("listitem", { name: "kit" }));
+  const [, sent] = fake.calls.find(([key]) => key === "POST /api/v1/extensions")!;
+  expect(sent).toEqual({
+    files: [
+      { path: "extension.json", content: "w6Q=" },
+      { path: "commands/go.md", content: "w6Q=" },
+    ],
+  });
+  expect(screen.queryByText("no manifest")).toBeNull();
+  expect(entry.getByText("Only administrators")).toBeTruthy();
+  expect(entry.getByText(/"command": "node"/).textContent).toContain("\\u202eserver.js");
+
+  await user.click(entry.getByText("Who gets it", { selector: "summary, summary *" }));
+  await user.click(entry.getByRole("checkbox", { name: "Developers" }));
+  await user.click(entry.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("1 team")).toBeTruthy();
+  expect(fake.calls).toContainEqual(["PUT /api/v1/extensions/kit", { version: 1, everyone: false, teams: ["t1"] }]);
+});
+
+test("a user sees offered extensions and can change nothing", async () => {
+  fake.routes["GET /api/v1/me"] = () => ({ body: { ...ME, role: "user" } });
+  fake.routes["GET /api/v1/extensions"] = () => ({ body: [EXTENSION] });
+  window.history.replaceState(null, "", "/extensions");
+  render(<App />);
+  expect(await screen.findByText("/go")).toBeTruthy();
+  expect(screen.queryByText("Who gets it")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Upload|New version|Delete/ })).toBeNull();
+});
+
 test("an administrator gives a project a topic", async () => {
   topicRoutes();
   const project = { id: "p1", name: "A", description: "", version: 1, updated_at: DATE, teams: [], boards: [] };

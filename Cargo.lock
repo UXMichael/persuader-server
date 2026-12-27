@@ -6799,10 +6799,11 @@ checksum = "df202b0b0f5b8e389955afd5f27b007b00fb948162953f1db9c70d2c7e3157d7"
 
 [[package]]
 name = "persuader-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "persuader-package",
  "rand 0.9.5",
  "reqwest 0.12.28",
  "serde",
@@ -6824,6 +6825,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "persuader-extensions"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "persuader-config",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "persuader-knowledge"
 version = "0.1.0"
 dependencies = [
@@ -6834,8 +6846,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "persuader-package"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "persuader-server"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6855,7 +6878,9 @@ dependencies = [
  "pdf-extract",
  "percent-encoding",
  "persuader-config",
+ "persuader-extensions",
  "persuader-knowledge",
+ "persuader-package",
  "rand 0.9.5",
  "reqwest 0.12.28",
  "rust-embed",
@@ -6879,7 +6904,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server-desktop"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "persuader-client",

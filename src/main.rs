@@ -9,6 +9,7 @@ mod backup;
 mod config;
 mod db;
 mod error;
+mod extensions;
 mod knowledge;
 mod profiles;
 mod projects;
@@ -170,6 +171,7 @@ fn router(app: App) -> Router {
     let dynamic = api::router()
         .merge(projects::router())
         .merge(knowledge::router())
+        .merge(extensions::router())
         .merge(auth::router())
         .layer(header(header::CACHE_CONTROL, "no-store"));
     Router::new()

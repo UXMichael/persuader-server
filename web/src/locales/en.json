@@ -9,7 +9,7 @@
   "moreMatches_one": "{{count}} more, type to narrow the list",
   "moreMatches_other": "{{count}} more, type to narrow the list",
   "signOut": "Sign out",
-  "nav": { "label": "Areas", "profiles": "Profiles", "projects": "Projects", "teams": "Teams", "knowledge": "Knowledge", "users": "Users", "providers": "Sign-in", "system": "System", "account": "Account" },
+  "nav": { "label": "Areas", "profiles": "Profiles", "projects": "Projects", "teams": "Teams", "knowledge": "Knowledge", "extensions": "Extensions", "users": "Users", "providers": "Sign-in", "system": "System", "account": "Account" },
   "role": { "user": "User", "admin": "Administrator" },
   "state": { "pending": "Waiting", "active": "Active", "blocked": "Blocked" },
   "failure": {
@@ -238,6 +238,44 @@
       "edit": "Read and change documents",
       "actions": "Actions",
       "remove": "Remove"
+    }
+  },
+  "extensions": {
+    "title": "Extensions",
+    "subtitle": "Packages of MCP servers, skills, commands, agent profiles, prompts and hooks for the persuader tools. A tool asks its user before anything in them works.",
+    "add": "Upload extension",
+    "none": "There are no extensions yet",
+    "noneAdmin": "Choose a folder with an extension.json. Only administrators see it until you choose who gets it.",
+    "noneUser": "An administrator can offer you some.",
+    "tooLarge": "The folder is larger than 20 MB",
+    "everyone": "All users",
+    "teams_one": "{{count}} team",
+    "teams_other": "{{count}} teams",
+    "nobody": "Only administrators",
+    "replace": "New version",
+    "replaceNamed": "New version of {{name}}",
+    "delete": "Delete",
+    "deleteNamed": "Delete {{name}}",
+    "deleteQuestion": "Delete the extension “{{name}}”?",
+    "deleteNote": "It stays with those who have installed it, but they get no new versions.",
+    "audience": {
+      "title": "Who gets it",
+      "teams": "Selected teams",
+      "legend": "Teams",
+      "noTeams": "There are no teams yet."
+    },
+    "contents": {
+      "title": "What it contains",
+      "needs": "Needs",
+      "servers": "Starts programs or sends data to these addresses",
+      "beforeTool": "Runs programs before tool calls, which can change or stop them",
+      "afterTool": "Runs programs after tool calls, which read the results and can change or withhold them",
+      "commands": "Commands",
+      "skills": "Skills",
+      "profiles": "Agent profiles",
+      "prompts": "Replaces these prompts of persuader",
+      "unknown": "Not supported by this server's version of persuader",
+      "files": "Files"
     }
   },
   "editor": {
