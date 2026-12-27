@@ -1,36 +1,40 @@
-//! Everything the server keeps, in PostgreSQL. All SQL is here and in `store/`.
+//! Everything the server keeps in the database. All SQL is here and in `store/`, written for every database that
+//! `db` knows.
 
 mod projects;
 
 pub use projects::*;
 
 use crate::{
+    db::{self, Db, Row, Transaction},
     error::{ApiError, ApiResult},
     secret::{hash, random},
+    values,
 };
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{FromRow, PgPool, Type, postgres::PgPoolOptions, types::Json};
 use uuid::Uuid;
 
 const WEB_SESSION: Duration = Duration::days(7);
 const DEVICE_SESSION: Duration = Duration::days(90);
 const LOGIN_ATTEMPT: Duration = Duration::minutes(10);
 const DEVICE_GRANT: Duration = Duration::minutes(2);
+/// The use of a session is noted only as often as this.
+const SESSION_USE: Duration = Duration::minutes(5);
+/// Characters of a column of the type `{key}`.
+const MAX_KEY: usize = 255;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-#[sqlx(type_name = "text", rename_all = "lowercase")]
 pub enum Role {
     User,
     Admin,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-#[sqlx(type_name = "text", rename_all = "lowercase")]
 pub enum State {
     /// Signed in for the first time; an administrator decides.
     Pending,
@@ -38,7 +42,7 @@ pub enum State {
     Blocked,
 }
 
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize)]
 pub struct User {
     pub id: Uuid,
     pub name: String,
@@ -50,7 +54,7 @@ pub struct User {
 }
 
 /// An account at a provider, as a client shows it.
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Identity {
     pub provider: String,
     pub login: String,
@@ -68,9 +72,8 @@ pub struct Account {
     pub email: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-#[sqlx(type_name = "text", rename_all = "lowercase")]
 pub enum SessionKind {
     /// A browser.
     Web,
@@ -78,7 +81,7 @@ pub enum SessionKind {
     Device,
 }
 
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Session {
     pub id: Uuid,
     pub kind: SessionKind,
@@ -98,16 +101,102 @@ pub struct LoginAttempt {
     pub link_user: Option<Uuid>,
 }
 
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Profile {
     pub id: Uuid,
     pub user_id: Uuid,
     pub name: String,
     pub description: String,
-    #[sqlx(json)]
     pub config: Value,
     pub version: i64,
     pub updated_at: DateTime<Utc>,
+}
+
+/// An enum that is a word in the database and in JSON alike.
+macro_rules! word {
+    ($type:ty { $($variant:ident => $word:literal),* $(,)? }) => {
+        impl $type {
+            fn read(row: &$crate::db::Row, column: &str) -> $crate::db::Result<Self> {
+                match row.get::<String>(column)?.as_str() {
+                    $($word => Ok(Self::$variant),)*
+                    _ => Err($crate::db::Error::new(format!("the column {column} has an unknown word"))),
+                }
+            }
+        }
+        impl $crate::db::ToValue for $type {
+            fn to_value(&self) -> $crate::db::Value {
+                match self { $(Self::$variant => $word.to_value(),)* }
+            }
+        }
+    };
+}
+use word;
+
+word!(Role { User => "user", Admin => "admin" });
+word!(State { Pending => "pending", Active => "active", Blocked => "blocked" });
+word!(SessionKind { Web => "web", Device => "device" });
+
+impl User {
+    fn read(row: &Row) -> db::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            name: row.get("name")?,
+            email: row.get("email")?,
+            role: Role::read(row, "role")?,
+            state: State::read(row, "state")?,
+            created_at: row.get("created_at")?,
+            last_login_at: row.get("last_login_at")?,
+        })
+    }
+}
+
+impl Identity {
+    fn read(row: &Row) -> db::Result<Self> {
+        Ok(Self { provider: row.get("provider")?, login: row.get("login")? })
+    }
+}
+
+impl Session {
+    fn read(row: &Row) -> db::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            kind: SessionKind::read(row, "kind")?,
+            name: row.get("name")?,
+            created_at: row.get("created_at")?,
+            last_used_at: row.get("last_used_at")?,
+            expires_at: row.get("expires_at")?,
+        })
+    }
+}
+
+impl LoginAttempt {
+    fn read(row: &Row) -> db::Result<Self> {
+        Ok(Self {
+            provider: row.get("provider")?,
+            nonce: row.get("nonce")?,
+            pkce_verifier: row.get("pkce_verifier")?,
+            return_to: row.get("return_to")?,
+            link_user: row.get("link_user")?,
+        })
+    }
+}
+
+impl Profile {
+    fn read(row: &Row) -> db::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            user_id: row.get("user_id")?,
+            name: row.get("name")?,
+            description: row.get("description")?,
+            config: row.get("config")?,
+            version: row.get("version")?,
+            updated_at: row.get("updated_at")?,
+        })
+    }
+}
+
+fn all<T>(rows: Vec<Row>, read: fn(&Row) -> db::Result<T>) -> Result<Vec<T>> {
+    Ok(rows.iter().map(read).collect::<db::Result<_>>()?)
 }
 
 /// The outcome of connecting an account to a user.
@@ -120,149 +209,133 @@ pub enum Linked {
 
 #[derive(Clone)]
 pub struct Store {
-    pool: PgPool,
+    db: Db,
 }
 
 impl Store {
-    pub async fn connect(url: &str) -> Result<Self> {
-        let pool = PgPoolOptions::new()
-            .acquire_timeout(std::time::Duration::from_secs(10))
-            .connect(url)
-            .await
-            .context("could not connect to the database")?;
-        // Takes a lock in the database, so servers may start at the same time.
-        sqlx::migrate!().run(&pool).await.context("could not update the database schema")?;
-        Ok(Self { pool })
-    }
-
-    #[cfg(test)]
-    pub fn from_pool(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(db: Db) -> Self {
+        Self { db }
     }
 
     pub async fn ping(&self) -> Result<()> {
-        sqlx::query("SELECT 1").execute(&self.pool).await?;
+        self.db.query("SELECT count(*) AS users FROM users WHERE id IS NULL", vec![]).await?;
         Ok(())
     }
 
     pub async fn delete_expired(&self) -> Result<()> {
-        sqlx::query("DELETE FROM sessions WHERE expires_at < now()").execute(&self.pool).await?;
-        sqlx::query("DELETE FROM login_attempts WHERE expires_at < now()").execute(&self.pool).await?;
-        sqlx::query("DELETE FROM device_grants WHERE expires_at < now()").execute(&self.pool).await?;
+        self.db.execute("DELETE FROM sessions WHERE expires_at < {now}", vec![]).await?;
+        self.db.execute("DELETE FROM login_attempts WHERE expires_at < {now}", vec![]).await?;
+        self.db.execute("DELETE FROM device_grants WHERE expires_at < {now}", vec![]).await?;
         Ok(())
     }
 
     // Users
 
     pub async fn users(&self) -> Result<Vec<User>> {
-        Ok(sqlx::query_as("SELECT * FROM users ORDER BY state = 'pending' DESC, lower(name), id")
-            .fetch_all(&self.pool)
-            .await?)
+        const SQL: &str =
+            "SELECT * FROM users ORDER BY CASE WHEN state = 'pending' THEN 0 ELSE 1 END, lower(name), id";
+        all(self.db.query(SQL, vec![]).await?, User::read)
     }
 
     pub async fn user(&self, id: Uuid) -> Result<Option<User>> {
-        Ok(sqlx::query_as("SELECT * FROM users WHERE id = $1").bind(id).fetch_optional(&self.pool).await?)
+        let row = self.db.query_one("SELECT * FROM users WHERE id = $1", values![id]).await?;
+        Ok(row.as_ref().map(User::read).transpose()?)
     }
 
     pub async fn identities(&self, user: Uuid) -> Result<Vec<Identity>> {
-        Ok(sqlx::query_as("SELECT provider, login FROM identities WHERE user_id = $1 ORDER BY created_at")
-            .bind(user)
-            .fetch_all(&self.pool)
-            .await?)
+        const SQL: &str = "SELECT provider, login FROM identities WHERE user_id = $1 ORDER BY created_at";
+        all(self.db.query(SQL, values![user]).await?, Identity::read)
     }
 
     /// The user of an account that has signed in; unknown accounts get a new one. An administrator of the
     /// server options is one from the first sign-in on, everybody else waits for one.
     pub async fn sign_in(&self, account: &Account, admin: bool) -> Result<User> {
-        let mut transaction = self.pool.begin().await?;
-        // Two servers could see the same new account at the same time.
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(format!("{} {}", account.issuer, account.subject))
-            .execute(&mut *transaction)
+        match self.try_sign_in(account, admin).await {
+            // Another request has just stored the same new account, so it is known now.
+            Err(error) if error.is_unique_violation() => Ok(self.try_sign_in(account, admin).await?),
+            result => Ok(result?),
+        }
+    }
+
+    async fn try_sign_in(&self, account: &Account, admin: bool) -> db::Result<User> {
+        let mut transaction = self.db.begin().await?;
+        transaction
+            .execute(
+                "UPDATE identities SET login = $3 WHERE issuer = $1 AND subject = $2",
+                values![account.issuer, account.subject, short(&account.login)],
+            )
             .await?;
-        let known: Option<Uuid> = sqlx::query_scalar(
-            "UPDATE identities SET login = $3 WHERE issuer = $1 AND subject = $2 RETURNING user_id",
-        )
-        .bind(&account.issuer)
-        .bind(&account.subject)
-        .bind(&account.login)
-        .fetch_optional(&mut *transaction)
-        .await?;
-        let id = match known {
+        let email = account.email.clone().filter(|email| email.chars().count() <= MAX_KEY);
+        let id = match owner(&mut transaction, account).await? {
             Some(id) => id,
             None => {
                 let id = Uuid::new_v4();
-                sqlx::query(
-                    "INSERT INTO users (id, name, email, role, state) VALUES ($1, $2, $3, 'user', 'pending')",
-                )
-                .bind(id)
-                .bind(&account.name)
-                .bind(&account.email)
-                .execute(&mut *transaction)
-                .await?;
+                transaction
+                    .execute(
+                        "INSERT INTO users (id, name, email, role, state) VALUES ($1, $2, $3, 'user', 'pending')",
+                        values![id, short(&account.name), email],
+                    )
+                    .await?;
                 insert_identity(&mut transaction, account, id).await?;
                 id
             }
         };
-        let user = sqlx::query_as(
-            "UPDATE users SET last_login_at = now(), email = coalesce(email, $2),
-                 role = CASE WHEN $3 THEN 'admin' ELSE role END,
-                 state = CASE WHEN $3 THEN 'active' ELSE state END
-             WHERE id = $1 RETURNING *",
-        )
-        .bind(id)
-        .bind(&account.email)
-        .bind(admin)
-        .fetch_one(&mut *transaction)
-        .await?;
+        transaction
+            .execute(
+                "UPDATE users SET last_login_at = {now}, email = coalesce(email, $2) WHERE id = $1",
+                values![id, email],
+            )
+            .await?;
+        if admin {
+            transaction
+                .execute("UPDATE users SET role = 'admin', state = 'active' WHERE id = $1", values![id])
+                .await?;
+        }
+        let user =
+            read_user(&mut transaction, id).await?.ok_or_else(|| db::Error::new("the user is gone"))?;
         transaction.commit().await?;
         Ok(user)
     }
 
     pub async fn link(&self, account: &Account, user: Uuid) -> Result<Linked> {
-        let mut transaction = self.pool.begin().await?;
-        insert_identity(&mut transaction, account, user).await?;
-        let owner: Uuid =
-            sqlx::query_scalar("SELECT user_id FROM identities WHERE issuer = $1 AND subject = $2")
-                .bind(&account.issuer)
-                .bind(&account.subject)
-                .fetch_one(&mut *transaction)
-                .await?;
+        let mut transaction = self.db.begin().await?;
+        let owner = match owner(&mut transaction, account).await? {
+            Some(owner) => owner,
+            None => match insert_identity(&mut transaction, account, user).await {
+                Ok(()) => user,
+                Err(error) if error.is_unique_violation() => {
+                    drop(transaction);
+                    transaction = self.db.begin().await?;
+                    owner(&mut transaction, account).await?.context("the account is gone")?
+                }
+                Err(error) => return Err(error.into()),
+            },
+        };
         transaction.commit().await?;
         Ok(if owner == user { Linked::Done } else { Linked::Taken })
     }
 
     pub async fn update_user(&self, id: Uuid, role: Option<Role>, state: Option<State>) -> ApiResult<User> {
-        let mut transaction = self.pool.begin().await?;
-        let user: User = sqlx::query_as(
-            "UPDATE users SET role = coalesce($2, role), state = coalesce($3, state) WHERE id = $1 RETURNING *",
-        )
-        .bind(id)
-        .bind(role)
-        .bind(state)
-        .fetch_optional(&mut *transaction)
-        .await?
-        .ok_or(ApiError::NotFound)?;
+        let mut transaction = self.db.begin().await?;
+        if let Some(role) = role {
+            transaction.execute("UPDATE users SET role = $2 WHERE id = $1", values![id, role]).await?;
+        }
+        if let Some(state) = state {
+            transaction.execute("UPDATE users SET state = $2 WHERE id = $1", values![id, state]).await?;
+        }
+        let user = read_user(&mut transaction, id).await?.ok_or(ApiError::NotFound)?;
         if user.state == State::Blocked {
-            sqlx::query("DELETE FROM sessions WHERE user_id = $1")
-                .bind(id)
-                .execute(&mut *transaction)
-                .await?;
-            sqlx::query("DELETE FROM device_grants WHERE user_id = $1")
-                .bind(id)
-                .execute(&mut *transaction)
-                .await?;
+            transaction.execute("DELETE FROM sessions WHERE user_id = $1", values![id]).await?;
+            transaction.execute("DELETE FROM device_grants WHERE user_id = $1", values![id]).await?;
         }
         transaction.commit().await?;
         Ok(user)
     }
 
     pub async fn delete_user(&self, id: Uuid) -> ApiResult<()> {
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.db.begin().await?;
         projects::forget_user(&mut transaction, id).await?;
-        let result =
-            sqlx::query("DELETE FROM users WHERE id = $1").bind(id).execute(&mut *transaction).await?;
-        found(result.rows_affected())?;
+        found(transaction.execute("DELETE FROM users WHERE id = $1", values![id]).await?)?;
         transaction.commit().await?;
         Ok(())
     }
@@ -301,144 +374,130 @@ impl Store {
             SessionKind::Device => DEVICE_SESSION,
         };
         let expires_at = Utc::now() + lifetime;
-        sqlx::query(
-            "INSERT INTO sessions (token_hash, id, user_id, kind, name, expires_at) VALUES ($1, $2, $3, $4, $5, $6)",
-        )
-        .bind(hash(&token))
-        .bind(Uuid::new_v4())
-        .bind(user)
-        .bind(kind)
-        .bind(name)
-        .bind(expires_at)
-        .execute(&self.pool)
-        .await?;
+        self.db
+            .execute(
+                "INSERT INTO sessions (token_hash, id, user_id, kind, name, expires_at)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+                values![hash(&token), Uuid::new_v4(), user, kind, name, expires_at],
+            )
+            .await?;
         Ok((token, expires_at))
     }
 
     pub async fn session_user(&self, token: &str, kind: SessionKind) -> Result<Option<(Uuid, User)>> {
-        #[derive(FromRow)]
-        struct Row {
-            session_id: Uuid,
-            unused: bool,
-            #[sqlx(flatten)]
-            user: User,
-        }
-        let row: Option<Row> = sqlx::query_as(
-            "SELECT s.id AS session_id, s.last_used_at < now() - interval '5 minutes' AS unused, u.*
-             FROM sessions s JOIN users u ON u.id = s.user_id
-             WHERE s.token_hash = $1 AND s.kind = $2 AND s.expires_at > now()",
-        )
-        .bind(hash(token))
-        .bind(kind)
-        .fetch_optional(&self.pool)
-        .await?;
+        let row = self
+            .db
+            .query_one(
+                "SELECT s.id AS session_id, s.last_used_at, u.id, u.name, u.email, u.role, u.state, u.created_at,
+                        u.last_login_at
+                 FROM sessions s JOIN users u ON u.id = s.user_id
+                 WHERE s.token_hash = $1 AND s.kind = $2 AND s.expires_at > {now}",
+                values![hash(token), kind],
+            )
+            .await?;
         let Some(row) = row else { return Ok(None) };
-        if row.unused {
-            sqlx::query("UPDATE sessions SET last_used_at = now() WHERE id = $1")
-                .bind(row.session_id)
-                .execute(&self.pool)
+        let session: Uuid = row.get("session_id")?;
+        if row.get::<DateTime<Utc>>("last_used_at")? < Utc::now() - SESSION_USE {
+            self.db
+                .execute("UPDATE sessions SET last_used_at = {now} WHERE id = $1", values![session])
                 .await?;
         }
-        Ok(Some((row.session_id, row.user)))
+        Ok(Some((session, User::read(&row)?)))
     }
 
     pub async fn sessions(&self, user: Uuid) -> Result<Vec<Session>> {
-        Ok(sqlx::query_as(
-            "SELECT id, kind, name, created_at, last_used_at, expires_at FROM sessions
-             WHERE user_id = $1 AND expires_at > now() ORDER BY last_used_at DESC, id",
-        )
-        .bind(user)
-        .fetch_all(&self.pool)
-        .await?)
+        const SQL: &str = "SELECT id, kind, name, created_at, last_used_at, expires_at FROM sessions
+                           WHERE user_id = $1 AND expires_at > {now} ORDER BY last_used_at DESC, id";
+        all(self.db.query(SQL, values![user]).await?, Session::read)
     }
 
     pub async fn delete_session(&self, user: Uuid, session: Uuid) -> ApiResult<()> {
-        let result = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND id = $2")
-            .bind(user)
-            .bind(session)
-            .execute(&self.pool)
-            .await?;
-        found(result.rows_affected())
+        const SQL: &str = "DELETE FROM sessions WHERE user_id = $1 AND id = $2";
+        found(self.db.execute(SQL, values![user, session]).await?)
     }
 
     // Sign-ins under way
 
     pub async fn start_login(&self, state: &str, browser: &str, attempt: &LoginAttempt) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO login_attempts
-                 (state_hash, browser_hash, provider, nonce, pkce_verifier, return_to, link_user, expires_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-        )
-        .bind(hash(state))
-        .bind(hash(browser))
-        .bind(&attempt.provider)
-        .bind(&attempt.nonce)
-        .bind(&attempt.pkce_verifier)
-        .bind(&attempt.return_to)
-        .bind(attempt.link_user)
-        .bind(Utc::now() + LOGIN_ATTEMPT)
-        .execute(&self.pool)
-        .await?;
+        self.db
+            .execute(
+                "INSERT INTO login_attempts
+                     (state_hash, browser_hash, provider, nonce, pkce_verifier, return_to, link_user, expires_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                values![
+                    hash(state),
+                    hash(browser),
+                    attempt.provider,
+                    attempt.nonce,
+                    attempt.pkce_verifier,
+                    attempt.return_to,
+                    attempt.link_user,
+                    Utc::now() + LOGIN_ATTEMPT,
+                ],
+            )
+            .await?;
         Ok(())
     }
 
     /// The sign-in with this state, if it was started in this browser. It is good for one use.
     pub async fn finish_login(&self, state: &str, browser: &str) -> Result<Option<LoginAttempt>> {
-        let row: Option<(String, String, String, String, Option<Uuid>)> = sqlx::query_as(
-            "DELETE FROM login_attempts WHERE state_hash = $1 AND browser_hash = $2 AND expires_at > now()
-             RETURNING provider, nonce, pkce_verifier, return_to, link_user",
-        )
-        .bind(hash(state))
-        .bind(hash(browser))
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|(provider, nonce, pkce_verifier, return_to, link_user)| LoginAttempt {
-            provider,
-            nonce,
-            pkce_verifier,
-            return_to,
-            link_user,
-        }))
+        let state = hash(state);
+        let row = self
+            .db
+            .query_one(
+                "SELECT * FROM login_attempts
+                 WHERE state_hash = $1 AND browser_hash = $2 AND expires_at > {now}",
+                values![state, hash(browser)],
+            )
+            .await?;
+        let Some(row) = row else { return Ok(None) };
+        // Of two requests with the same state, only one deletes the row.
+        let deleted =
+            self.db.execute("DELETE FROM login_attempts WHERE state_hash = $1", values![state]).await?;
+        Ok(if deleted == 1 { Some(LoginAttempt::read(&row)?) } else { None })
     }
 
     pub async fn create_grant(&self, user: Uuid, name: &str, challenge: &str) -> Result<String> {
         let code = random()?;
-        sqlx::query(
-            "INSERT INTO device_grants (code_hash, user_id, name, challenge, expires_at) VALUES ($1, $2, $3, $4, $5)",
-        )
-        .bind(hash(&code))
-        .bind(user)
-        .bind(name)
-        .bind(challenge)
-        .bind(Utc::now() + DEVICE_GRANT)
-        .execute(&self.pool)
-        .await?;
+        self.db
+            .execute(
+                "INSERT INTO device_grants (code_hash, user_id, name, challenge, expires_at)
+                 VALUES ($1, $2, $3, $4, $5)",
+                values![hash(&code), user, name, challenge, Utc::now() + DEVICE_GRANT],
+            )
+            .await?;
         Ok(code)
     }
 
     /// User and device name of a code. It is used up by this, also when the challenge does not match.
     pub async fn redeem_grant(&self, code: &str, challenge: &str) -> Result<Option<(Uuid, String)>> {
-        let row: Option<(Uuid, String, String)> = sqlx::query_as(
-            "DELETE FROM device_grants WHERE code_hash = $1 AND expires_at > now()
-             RETURNING user_id, name, challenge",
-        )
-        .bind(hash(code))
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.filter(|(_, _, expected)| expected == challenge).map(|(user, name, _)| (user, name)))
+        let code = hash(code);
+        let row = self
+            .db
+            .query_one(
+                "SELECT user_id, name, challenge FROM device_grants WHERE code_hash = $1 AND expires_at > {now}",
+                values![code],
+            )
+            .await?;
+        let Some(row) = row else { return Ok(None) };
+        let deleted =
+            self.db.execute("DELETE FROM device_grants WHERE code_hash = $1", values![code]).await?;
+        if deleted != 1 || row.get::<String>("challenge")? != challenge {
+            return Ok(None);
+        }
+        Ok(Some((row.get("user_id")?, row.get("name")?)))
     }
 
     // Profiles
 
     pub async fn profiles(&self, user: Uuid) -> Result<Vec<Profile>> {
-        Ok(sqlx::query_as("SELECT * FROM profiles WHERE user_id = $1 ORDER BY lower(name), id")
-            .bind(user)
-            .fetch_all(&self.pool)
-            .await?)
+        const SQL: &str = "SELECT * FROM profiles WHERE user_id = $1 ORDER BY lower(name), id";
+        all(self.db.query(SQL, values![user]).await?, Profile::read)
     }
 
     pub async fn profile(&self, id: Uuid) -> Result<Option<Profile>> {
-        Ok(sqlx::query_as("SELECT * FROM profiles WHERE id = $1").bind(id).fetch_optional(&self.pool).await?)
+        let row = self.db.query_one("SELECT * FROM profiles WHERE id = $1", values![id]).await?;
+        Ok(row.as_ref().map(Profile::read).transpose()?)
     }
 
     pub async fn create_profile(
@@ -448,17 +507,15 @@ impl Store {
         description: &str,
         config: &Value,
     ) -> ApiResult<Profile> {
-        sqlx::query_as(
-            "INSERT INTO profiles (id, user_id, name, description, config) VALUES ($1, $2, $3, $4, $5) RETURNING *",
-        )
-        .bind(Uuid::new_v4())
-        .bind(user)
-        .bind(name)
-        .bind(description)
-        .bind(Json(config))
-        .fetch_one(&self.pool)
-        .await
-        .map_err(name_taken)
+        let id = Uuid::new_v4();
+        self.db
+            .execute(
+                "INSERT INTO profiles (id, user_id, name, description, config) VALUES ($1, $2, $3, $4, $5)",
+                values![id, user, name, description, config],
+            )
+            .await
+            .map_err(name_taken)?;
+        self.profile(id).await?.ok_or(ApiError::NotFound)
     }
 
     /// Saves over `version` only, so nobody overwrites a change they have not seen.
@@ -470,40 +527,57 @@ impl Store {
         description: &str,
         config: &Value,
     ) -> ApiResult<Profile> {
-        sqlx::query_as(
-            "UPDATE profiles SET name = $3, description = $4, config = $5, version = version + 1, updated_at = now()
-             WHERE id = $1 AND version = $2 RETURNING *",
-        )
-        .bind(id)
-        .bind(version)
-        .bind(name)
-        .bind(description)
-        .bind(Json(config))
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(name_taken)?
-        .ok_or(ApiError::Outdated)
+        let mut transaction = self.db.begin().await?;
+        let updated = transaction
+            .execute(
+                "UPDATE profiles SET name = $3, description = $4, config = $5, version = version + 1,
+                     updated_at = {now}
+                 WHERE id = $1 AND version = $2",
+                values![id, version, name, description, config],
+            )
+            .await
+            .map_err(name_taken)?;
+        if updated == 0 {
+            return Err(ApiError::Outdated);
+        }
+        let row = transaction.query_one("SELECT * FROM profiles WHERE id = $1", values![id]).await?;
+        transaction.commit().await?;
+        Ok(Profile::read(&row.ok_or(ApiError::NotFound)?)?)
     }
 
     pub async fn delete_profile(&self, id: Uuid) -> ApiResult<()> {
-        let result = sqlx::query("DELETE FROM profiles WHERE id = $1").bind(id).execute(&self.pool).await?;
-        found(result.rows_affected())
+        found(self.db.execute("DELETE FROM profiles WHERE id = $1", values![id]).await?)
     }
 }
 
-/// Leaves an account alone that is known already.
-async fn insert_identity(connection: &mut sqlx::PgConnection, account: &Account, user: Uuid) -> Result<()> {
-    sqlx::query(
-        "INSERT INTO identities (issuer, subject, provider, login, user_id) VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(&account.issuer)
-    .bind(&account.subject)
-    .bind(account.provider)
-    .bind(&account.login)
-    .bind(user)
-    .execute(connection)
-    .await?;
+/// Texts of a provider may be longer than their columns.
+fn short(text: &str) -> String {
+    text.chars().take(MAX_KEY).collect()
+}
+
+async fn read_user(transaction: &mut Transaction, id: Uuid) -> db::Result<Option<User>> {
+    let row = transaction.query_one("SELECT * FROM users WHERE id = $1", values![id]).await?;
+    row.as_ref().map(User::read).transpose()
+}
+
+/// The user to whom an account belongs.
+async fn owner(transaction: &mut Transaction, account: &Account) -> db::Result<Option<Uuid>> {
+    let row = transaction
+        .query_one(
+            "SELECT user_id FROM identities WHERE issuer = $1 AND subject = $2",
+            values![account.issuer, account.subject],
+        )
+        .await?;
+    row.map(|row| row.get("user_id")).transpose()
+}
+
+async fn insert_identity(transaction: &mut Transaction, account: &Account, user: Uuid) -> db::Result<()> {
+    transaction
+        .execute(
+            "INSERT INTO identities (issuer, subject, provider, login, user_id) VALUES ($1, $2, $3, $4, $5)",
+            values![account.issuer, account.subject, account.provider, short(&account.login), user],
+        )
+        .await?;
     Ok(())
 }
 
@@ -511,9 +585,6 @@ fn found(rows: u64) -> ApiResult<()> {
     if rows == 0 { Err(ApiError::NotFound) } else { Ok(()) }
 }
 
-fn name_taken(error: sqlx::Error) -> ApiError {
-    match error.as_database_error() {
-        Some(database) if database.is_unique_violation() => ApiError::NameTaken,
-        _ => error.into(),
-    }
+fn name_taken(error: db::Error) -> ApiError {
+    if error.is_unique_violation() { ApiError::NameTaken } else { error.into() }
 }

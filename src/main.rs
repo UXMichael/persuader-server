@@ -1,11 +1,12 @@
 //! persuader-server: users, sign-in, environment profiles, projects and boards for the persuader tools.
 //!
-//! The server keeps nothing in memory that another one would need. Everything is in PostgreSQL, also sessions
+//! The server keeps nothing in memory that another one would need. Everything is in the database, also sessions
 //! and sign-ins under way, so any number of servers with the same database can run behind a load balancer.
 
 mod api;
 mod auth;
 mod config;
+mod db;
 mod error;
 mod profiles;
 mod projects;
@@ -14,14 +15,15 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use axum::{
     Router,
     http::{HeaderValue, header},
     response::Response,
 };
 use clap::Parser;
-use config::Options;
+use config::{Command, Options};
+use db::{Db, migrate};
 use std::{sync::Arc, time::Duration};
 use store::Store;
 use tower_http::{
@@ -55,13 +57,32 @@ async fn main() -> Result<()> {
         Err(error) if !error.not_found() => return Err(error).context("could not read the .env file"),
         _ => {}
     }
+    // The driver for SQL Server reports every step of every statement as information.
+    let filter = || EnvFilter::new("info,mssql_tds=warn,mssql_rs=warn");
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| filter()))
         .init();
 
     let options = Options::parse();
     let listen = options.listen;
-    let store = Store::connect(&options.database_url).await?;
+    let db = Db::connect(&options.database_url).await.context("could not connect to the database")?;
+    if let Some(Command::Migrate { check }) = options.command {
+        return update_tables(&db, check).await;
+    }
+    if options.auto_migrate {
+        migrate::run(&db).await.context("could not update the database")?;
+    }
+    let status = migrate::status(&db).await?;
+    ensure!(
+        status.pending.is_empty(),
+        "the tables of the database are out of date, run `persuader-server migrate`"
+    );
+    if status.is_newer() {
+        tracing::warn!(
+            "the database was updated by a newer version of persuader-server, update this one, too"
+        );
+    }
+    let store = Store::new(db);
     let app = App::new(store.clone(), options)?;
     app.auth.log_state(&app.options.public_url);
     if app.options.refused_by_tools() {
@@ -90,6 +111,20 @@ async fn main() -> Result<()> {
         .with_context(|| format!("could not listen on {listen}"))?;
     tracing::info!("listening on http://{listen}, public address {}", app.options.public_url);
     axum::serve(listener, router(app)).with_graceful_shutdown(shutdown()).await?;
+    Ok(())
+}
+
+async fn update_tables(db: &Db, check: bool) -> Result<()> {
+    let before = migrate::status(db).await?;
+    println!("{}, tables at version {}", db.kind().label(), before.current());
+    if before.pending.is_empty() {
+        println!("up to date");
+    } else if check {
+        println!("to do: {}", before.pending.join(", "));
+    } else {
+        migrate::run(db).await?;
+        println!("updated to version {}", migrate::latest());
+    }
     Ok(())
 }
 

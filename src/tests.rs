@@ -4,6 +4,7 @@
 use crate::{
     App,
     config::Options,
+    db::{Db, tests::ready},
     router,
     secret::challenge,
     store::{Account, Role, SessionKind, State, Store},
@@ -16,16 +17,16 @@ use axum::{
 };
 use persuader_client::DeviceKey;
 use serde_json::{Value, json};
-use sqlx::PgPool;
+
 use tower::ServiceExt;
 use url::Url;
 use uuid::Uuid;
 
-fn app(pool: &PgPool, arguments: &[&str]) -> App {
+fn app(db: &Db, arguments: &[&str]) -> App {
     let mut options = Options::for_test(&[&["--admins", "admin@example.com"], arguments].concat());
     options.github.client_secret = "github-secret".into();
     options.keycloak.client_secret = "persuader-dev-secret".into();
-    App::new(Store::from_pool(pool.clone()), options).unwrap()
+    App::new(Store::new(db.clone()), options).unwrap()
 }
 
 struct Answer {
@@ -91,9 +92,10 @@ async fn user(app: &App, name: &str, role: Role) -> (Uuid, String) {
     (user.id, format!("persuader_session={token}"))
 }
 
-#[sqlx::test]
-async fn providers_are_listed_and_nothing_else_without_sign_in(pool: PgPool) {
-    let app = app(&pool, &["--github-client-id", "id"]);
+#[tokio::test]
+async fn providers_are_listed_and_nothing_else_without_sign_in() {
+    let db = ready().await;
+    let app = app(&db, &["--github-client-id", "id"]);
     let info = read(&app, "/api/v1/info", "").await;
     let ready: Vec<_> =
         info.body["providers"].as_array().unwrap().iter().map(|p| (&p["id"], &p["ready"])).collect();
@@ -108,9 +110,10 @@ async fn providers_are_listed_and_nothing_else_without_sign_in(pool: PgPool) {
     assert_eq!(read(&app, "/health", "").await.status, StatusCode::OK);
 }
 
-#[sqlx::test]
-async fn a_new_user_waits_for_an_administrator(pool: PgPool) {
-    let app = app(&pool, &[]);
+#[tokio::test]
+async fn a_new_user_waits_for_an_administrator() {
+    let db = ready().await;
+    let app = app(&db, &[]);
     let new = app.store.sign_in(&account("eve"), false).await.unwrap();
     let (token, _) = app.store.create_session(new.id, SessionKind::Web, "Test").await.unwrap();
     let eve = format!("persuader_session={token}");
@@ -139,9 +142,10 @@ async fn a_new_user_waits_for_an_administrator(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
-async fn profiles_belong_to_their_user(pool: PgPool) {
-    let app = app(&pool, &[]);
+#[tokio::test]
+async fn profiles_belong_to_their_user() {
+    let db = ready().await;
+    let app = app(&db, &[]);
     let (_, ann) = user(&app, "ann", Role::User).await;
     let (bob_id, bob) = user(&app, "bob", Role::User).await;
     let (_, admin) = user(&app, "ada", Role::Admin).await;
@@ -174,9 +178,10 @@ async fn profiles_belong_to_their_user(pool: PgPool) {
     assert_eq!(send(&app, Method::DELETE, &path, &bob, Value::Null).await.status, StatusCode::NO_CONTENT);
 }
 
-#[sqlx::test]
-async fn other_sites_cannot_use_the_cookie(pool: PgPool) {
-    let app = app(&pool, &[]);
+#[tokio::test]
+async fn other_sites_cannot_use_the_cookie() {
+    let db = ready().await;
+    let app = app(&db, &[]);
     let (_, ann) = user(&app, "ann", Role::User).await;
     let request = Request::builder()
         .method(Method::DELETE)
@@ -192,9 +197,10 @@ async fn other_sites_cannot_use_the_cookie(pool: PgPool) {
     assert_eq!(read(&app, "/api/v1/me", &ann).await.status, StatusCode::UNAUTHORIZED);
 }
 
-#[sqlx::test]
-async fn a_tool_exchanges_a_code_for_a_token_on_another_server(pool: PgPool) {
-    let (first, second) = (app(&pool, &[]), app(&pool, &[]));
+#[tokio::test]
+async fn a_tool_exchanges_a_code_for_a_token_on_another_server() {
+    let db = ready().await;
+    let (first, second) = (app(&db, &[]), app(&db, &[]));
     let (_, ann) = user(&first, "ann", Role::User).await;
     let verifier = "v".repeat(43);
     let grant = json!({ "name": "persuader CLI", "challenge": challenge(&verifier) });
@@ -232,10 +238,10 @@ async fn a_tool_exchanges_a_code_for_a_token_on_another_server(pool: PgPool) {
 }
 
 /// The server at an address of its own, as persuader-client reaches it.
-async fn served(pool: &PgPool, arguments: &[&str]) -> (App, Url) {
+async fn served(db: &Db, arguments: &[&str]) -> (App, Url) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let app = app(pool, &[&["--public-url", &url], arguments].concat());
+    let app = app(db, &[&["--public-url", &url], arguments].concat());
     let router = router(app.clone());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     (app, Url::parse(&url).unwrap())
@@ -258,9 +264,10 @@ async fn connect(app: &App, url: &Url, cookie: &str) -> persuader_client::Server
     .unwrap()
 }
 
-#[sqlx::test]
-async fn device_keys_are_off_until_somebody_turns_them_on(pool: PgPool) {
-    let (app, url) = served(&pool, &[]).await;
+#[tokio::test]
+async fn device_keys_are_off_until_somebody_turns_them_on() {
+    let db = ready().await;
+    let (app, url) = served(&db, &[]).await;
     let (_, ann) = user(&app, "ann", Role::User).await;
     let tool = connect(&app, &url, &ann).await;
     assert!(tool.key.is_none());
@@ -269,7 +276,7 @@ async fn device_keys_are_off_until_somebody_turns_them_on(pool: PgPool) {
     assert_eq!(status(&tool).await, 200);
 
     // Afterwards the tool has to sign in again, a browser goes on.
-    let (strict, strict_url) = served(&pool, &["--device-keys", "true"]).await;
+    let (strict, strict_url) = served(&db, &["--device-keys", "true"]).await;
     let bearer = format!("Bearer {}", tool.token.clone().unwrap());
     assert_eq!(read(&strict, "/api/v1/me", &bearer).await.status, StatusCode::UNAUTHORIZED);
     assert_eq!(read(&strict, "/api/v1/me", &ann).await.status, StatusCode::OK);
@@ -284,9 +291,10 @@ async fn device_keys_are_off_until_somebody_turns_them_on(pool: PgPool) {
     assert_eq!(refused.status, StatusCode::BAD_REQUEST);
 }
 
-#[sqlx::test]
-async fn a_stolen_token_is_worth_nothing_without_the_device_key(pool: PgPool) {
-    let (app, url) = served(&pool, &["--device-keys", "true"]).await;
+#[tokio::test]
+async fn a_stolen_token_is_worth_nothing_without_the_device_key() {
+    let db = ready().await;
+    let (app, url) = served(&db, &["--device-keys", "true"]).await;
     let (_, ann) = user(&app, "ann", Role::User).await;
     let tool = connect(&app, &url, &ann).await;
     let (token, key) = (tool.token.clone().unwrap(), tool.key.clone().unwrap());
@@ -322,15 +330,16 @@ async fn a_stolen_token_is_worth_nothing_without_the_device_key(pool: PgPool) {
     assert!(expired.headers.contains_key(header::DATE));
 
     // Turning the option off does not unbind it.
-    let (lax, _) = served(&pool, &[]).await;
+    let (lax, _) = served(&db, &[]).await;
     assert_eq!(request(&lax, "Bearer", &token, None).await.status, StatusCode::UNAUTHORIZED);
 }
 
-#[sqlx::test]
-async fn browsers_are_told_to_stay_with_https(pool: PgPool) {
-    let secure = app(&pool, &["--public-url", "https://persuader.example.com"]);
+#[tokio::test]
+async fn browsers_are_told_to_stay_with_https() {
+    let db = ready().await;
+    let secure = app(&db, &["--public-url", "https://persuader.example.com"]);
     assert!(read(&secure, "/health", "").await.headers.contains_key(header::STRICT_TRANSPORT_SECURITY));
-    let local = app(&pool, &[]);
+    let local = app(&db, &[]);
     assert!(!read(&local, "/health", "").await.headers.contains_key(header::STRICT_TRANSPORT_SECURITY));
 }
 
@@ -366,11 +375,12 @@ async fn start(app: &App, path: &str) -> (String, String) {
     (state, answer.cookies())
 }
 
-#[sqlx::test]
-async fn github_signs_in_and_makes_the_configured_admin_one(pool: PgPool) {
+#[tokio::test]
+async fn github_signs_in_and_makes_the_configured_admin_one() {
+    let db = ready().await;
     let url = fake_github(true).await;
     let arguments = ["--github-url", &url, "--github-client-id", "id"];
-    let (first, second) = (app(&pool, &arguments), app(&pool, &arguments));
+    let (first, second) = (app(&db, &arguments), app(&db, &arguments));
     let (state, cookie) = start(&first, "/auth/login/github?return_to=/users").await;
     let callback = format!("/auth/callback/github?code=good&state={state}");
 
@@ -396,20 +406,22 @@ async fn github_signs_in_and_makes_the_configured_admin_one(pool: PgPool) {
     assert_eq!(first.store.users().await.unwrap().len(), 1);
 }
 
-#[sqlx::test]
-async fn an_unconfirmed_address_makes_nobody_an_admin(pool: PgPool) {
+#[tokio::test]
+async fn an_unconfirmed_address_makes_nobody_an_admin() {
+    let db = ready().await;
     let url = fake_github(false).await;
-    let app = app(&pool, &["--github-url", &url, "--github-client-id", "id"]);
+    let app = app(&db, &["--github-url", &url, "--github-client-id", "id"]);
     let (state, cookie) = start(&app, "/auth/login/github").await;
     let done = read(&app, &format!("/auth/callback/github?code=good&state={state}"), &cookie).await;
     let me = read(&app, "/api/v1/me", &done.cookies()).await.body;
     assert_eq!((&me["role"], &me["state"], &me["email"]), (&json!("user"), &json!("pending"), &Value::Null));
 }
 
-#[sqlx::test]
-async fn another_account_is_connected_to_the_signed_in_user(pool: PgPool) {
+#[tokio::test]
+async fn another_account_is_connected_to_the_signed_in_user() {
+    let db = ready().await;
     let url = fake_github(true).await;
-    let app = app(&pool, &["--github-url", &url, "--github-client-id", "id"]);
+    let app = app(&db, &["--github-url", &url, "--github-client-id", "id"]);
     let link = async |session: &str| {
         let answer = send(&app, Method::POST, "/api/v1/me/identities/github", session, Value::Null).await;
         let url = url::Url::parse(answer.body["url"].as_str().unwrap()).unwrap();
@@ -440,10 +452,11 @@ async fn another_account_is_connected_to_the_signed_in_user(pool: PgPool) {
 }
 
 /// The whole way through the Keycloak of compose.yaml: `cargo test -- --ignored live_keycloak`.
-#[sqlx::test]
+#[tokio::test]
 #[ignore = "needs the Keycloak of compose.yaml"]
-async fn live_keycloak_signs_in(pool: PgPool) {
-    let app = app(&pool, &["--keycloak", "true", "--keycloak-client-id", "persuader-server"]);
+async fn live_keycloak_signs_in() {
+    let db = ready().await;
+    let app = app(&db, &["--keycloak", "true", "--keycloak-client-id", "persuader-server"]);
     let browser = reqwest::Client::builder()
         .cookie_store(true)
         .redirect(reqwest::redirect::Policy::none())
@@ -473,9 +486,10 @@ async fn status(app: &App, method: Method, path: &str, credential: &str, body: V
     send(app, method, path, credential, body).await.status.as_u16()
 }
 
-#[sqlx::test]
-async fn teams_decide_who_sees_and_manages_a_project(pool: PgPool) {
-    let app = app(&pool, &[]);
+#[tokio::test]
+async fn teams_decide_who_sees_and_manages_a_project() {
+    let db = ready().await;
+    let app = app(&db, &[]);
     let (_, admin) = user(&app, "ada", Role::Admin).await;
     let (lea_id, lea) = user(&app, "lea", Role::User).await;
     let (bob_id, bob) = user(&app, "bob", Role::User).await;
@@ -532,9 +546,10 @@ async fn teams_decide_who_sees_and_manages_a_project(pool: PgPool) {
     assert_eq!(status(&app, Method::GET, &board, &admin, Value::Null).await, 404);
 }
 
-#[sqlx::test]
-async fn members_work_on_a_board(pool: PgPool) {
-    let app = app(&pool, &[]);
+#[tokio::test]
+async fn members_work_on_a_board() {
+    let db = ready().await;
+    let app = app(&db, &[]);
     let (_, admin) = user(&app, "ada", Role::Admin).await;
     let (bob_id, bob) = user(&app, "bob", Role::User).await;
     let (eve_id, eve) = user(&app, "eve", Role::User).await;
@@ -602,9 +617,10 @@ async fn members_work_on_a_board(pool: PgPool) {
     assert_eq!(read(&app, &comments, &admin).await.body[0]["author"], Value::Null);
 }
 
-#[sqlx::test]
-async fn items_created_at_the_same_time_get_their_own_numbers(pool: PgPool) {
-    let app = app(&pool, &[]);
+#[tokio::test]
+async fn items_created_at_the_same_time_get_their_own_numbers() {
+    let db = ready().await;
+    let app = app(&db, &[]);
     let (_, admin) = user(&app, "ada", Role::Admin).await;
     let project = create(&app, "/api/v1/projects", &admin, json!({ "name": "Shop", "teams": [] })).await;
     let new = json!({ "name": "Sprint" });
