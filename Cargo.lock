@@ -6835,7 +6835,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6879,7 +6879,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server-desktop"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "persuader-client",

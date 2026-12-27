@@ -10,6 +10,7 @@ mod config;
 mod db;
 mod error;
 mod knowledge;
+mod pm2;
 mod profiles;
 mod projects;
 mod secret;
@@ -17,6 +18,7 @@ mod store;
 mod system;
 #[cfg(test)]
 mod tests;
+mod units;
 mod update;
 mod web;
 
@@ -169,6 +171,7 @@ fn router(app: App) -> Router {
     let header = |name, value| SetResponseHeaderLayer::overriding(name, HeaderValue::from_static(value));
     let dynamic = api::router()
         .merge(projects::router())
+        .merge(units::router())
         .merge(knowledge::router())
         .merge(auth::router())
         .layer(header(header::CACHE_CONTROL, "no-store"));

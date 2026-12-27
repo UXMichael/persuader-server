@@ -3,10 +3,12 @@
 
 mod knowledge;
 mod projects;
+mod units;
 
 pub use knowledge::*;
 use projects::current;
 pub use projects::*;
+pub use units::*;
 
 use crate::{
     db::{self, Db, Row, Transaction},
@@ -121,7 +123,13 @@ pub struct Profile {
 macro_rules! word {
     ($type:ty { $($variant:ident => $word:literal),* $(,)? }) => {
         impl $type {
-            fn read(row: &$crate::db::Row, column: &str) -> $crate::db::Result<Self> {
+            #[allow(dead_code)]
+            pub(crate) fn word(self) -> &'static str {
+                match self { $(Self::$variant => $word,)* }
+            }
+
+            #[allow(dead_code)]
+            pub(crate) fn read(row: &$crate::db::Row, column: &str) -> $crate::db::Result<Self> {
                 match row.get::<String>(column)?.as_str() {
                     $($word => Ok(Self::$variant),)*
                     _ => Err($crate::db::Error::new(format!("the column {column} has an unknown word"))),
@@ -130,12 +138,12 @@ macro_rules! word {
         }
         impl $crate::db::ToValue for $type {
             fn to_value(&self) -> $crate::db::Value {
-                match self { $(Self::$variant => $word.to_value(),)* }
+                self.word().to_value()
             }
         }
     };
 }
-use word;
+pub(crate) use word;
 
 word!(Role { User => "user", Admin => "admin" });
 word!(State { Pending => "pending", Active => "active", Blocked => "blocked" });

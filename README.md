@@ -6,7 +6,9 @@ have and keep environment profiles here, for example one for planning and one fo
 servers. Administrators manage the users and their profiles.
 
 - **Server** with a JSON interface and a web interface, in German and English
-- **Projects** with teams and Kanban boards, see [below](#projects-teams-and-boards)
+- **Portfolios, programmes and projects** after PM², with its roles, phases and documents, see
+  [below](#portfolios-programmes-and-projects-after-pm)
+- **Teams and Kanban boards**, any number for each project, see [below](#projects-teams-and-boards)
 - **Desktop app** for Windows, macOS (Apple Silicon) and Linux with the same interface
 - **Sign-in** with GitHub, GitLab, Google and Keycloak
 - **Knowledge** in topics such as "Tax rules in Europe" that are searched separately (RAG)
@@ -98,8 +100,8 @@ may also get the right to change its documents. A document is a PDF or a text fi
 
 Clients address a topic by its key, which is made from the first name: "Tax rules in Europe" becomes
 `tax-rules-in-europe`. A search looks only into the topics it names. On the page of a project administrators choose its
-topics, so that project A uses `tax-rules-in-europe` and project B `spend-categories`: the teams of the project may then
-read them, and `GET /api/v1/projects` lists their keys. Such a search:
+topics, so that project A uses `tax-rules-in-europe` and project B `spend-categories`: whoever sees the project, through
+a team or a role of PM², may then read them, and `GET /api/v1/projects` lists their keys. Such a search:
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
@@ -160,6 +162,42 @@ that boards of persuader have. Everybody can move, change, assign and comment on
 Leads see the names and email addresses of all active users, to find new members. The page of a board asks for the
 changes of others every ten seconds. The agents of persuader do not work on these boards yet; its own boards stay
 separate until then.
+
+## Portfolios, programmes and projects after PM²
+
+[PM²](https://pm2.europa.eu) is the project management method of the European Commission. A portfolio holds programmes
+and projects, a programme holds projects. A project outside of a portfolio works as before and runs at once.
+
+**Way of a project.** In a portfolio a programme or project starts as a candidate: identified, evaluated, prioritised,
+approved. Once started it goes through the phases Initiating, Planning, Executing and Closing. Before a phase gate
+opens, these documents have to be approved, or waived with a reason:
+
+| Step | Project | Programme |
+|---|---|---|
+| Approve | Project Initiation Request | Programme Initiation Request |
+| Initiating to Planning | Business Case, Project Charter | Business Case, Programme Charter |
+| Planning to Executing | Project Handbook, Project Work Plan | Programme Handbook, Programme Work Plan |
+| End | Project-End Report | Programme-End Report |
+
+All other documents of PM² are there as templates, too. Texts are Markdown, each with its current and its approved
+version. Every decision is kept in the history with its author, time and note.
+
+**Roles give rights**, in the unit where somebody has them and in everything below. They come on top of the rights of
+teams, and administrators may do everything.
+
+| Role | May above all |
+|---|---|
+| Portfolio Directing Group (all portfolios) | create portfolios; approve, reject, suspend and terminate |
+| Portfolio Support Office (all portfolios) | evaluate, prioritise |
+| Portfolio Manager | create programmes and projects in the portfolio, evaluate, prioritise |
+| Programme Owner, Project Owner | open phase gates, approve documents; the Programme Owner also approves its projects |
+| Programme Manager, Project Manager | write most documents, give roles; the Project Manager also manages the boards |
+| Business Manager and the other roles | write the documents that PM² gives them; roles of a project work on its boards |
+
+`src/pm2.rs` has the complete rules with their sources in the guides. Roles above a project let somebody look at its
+boards, not change them. Where PM² names a committee as approver, its chair approves here.
+
+The pages come from the package `@uxmichael/persuader-projects` of persuader-workbench, which shows the same ones.
 
 ## Databases
 
