@@ -1,5 +1,6 @@
 # What the server needs for development: `docker compose up -d --wait`.
 # Everything listens on this computer only. The passwords are for tests, never use this setup in production.
+# compose.public.yaml makes the server reachable from the internet for tests.
 name: persuader-server
 
 services:
@@ -29,6 +30,13 @@ services:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin
       KC_HEALTH_ENABLED: "true"
+      # The address in the browser. It is the same for every way in, because it is part of the issuer.
+      KC_HOSTNAME: http://localhost:8081
+      # For the realm file.
+      PERSUADER_SERVER_PUBLIC_URL: ${PERSUADER_SERVER_PUBLIC_URL:-http://localhost:8420}
+      PERSUADER_SERVER_KEYCLOAK_CLIENT_SECRET: ${PERSUADER_SERVER_KEYCLOAK_CLIENT_SECRET:-persuader-dev-secret}
+      PERSUADER_TEST_ADMIN_PASSWORD: ${PERSUADER_TEST_ADMIN_PASSWORD:-admin}
+      PERSUADER_TEST_USER_PASSWORD: ${PERSUADER_TEST_USER_PASSWORD:-anna}
     ports:
       - "127.0.0.1:8081:8080"
     volumes:
@@ -39,6 +47,16 @@ services:
       interval: 3s
       timeout: 3s
       retries: 60
+
+  # Receives every mail and passes none on. Read them at http://localhost:8025.
+  mailpit:
+    image: axllent/mailpit:v1.35
+    environment:
+      MP_DISABLE_VERSION_CHECK: "true"
+    ports:
+      - "127.0.0.1:8025:8025"
+      # For programs outside of Docker; Keycloak uses mailpit:1025.
+      - "127.0.0.1:1025:1025"
 
 volumes:
   postgres:

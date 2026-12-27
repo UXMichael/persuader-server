@@ -1,0 +1,16 @@
+# See compose.public.yaml. Caddy gets the certificate for the domain by itself.
+{$PERSUADER_DOMAIN} {
+	# Of Keycloak only what signing in to the test realm needs, never the admin console or the realm `master`.
+	@keycloak path /keycloak/realms/persuader/* /keycloak/resources/*
+	handle @keycloak {
+		uri strip_prefix /keycloak
+		reverse_proxy keycloak:8080
+	}
+	handle /keycloak* {
+		respond 404
+	}
+	# persuader-server runs outside of Docker.
+	handle {
+		reverse_proxy host.docker.internal:8420
+	}
+}

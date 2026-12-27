@@ -7,7 +7,7 @@ Zur Ausfallsicherheit können mehrere persuader server laufen. Diese dürfen sic
 # Development
 Zum entwickeln wird ein Keycloak als docker container verwendet.
 
-`docker compose up -d --wait` starts it together with PostgreSQL. README.md says how to run everything.
+`docker compose up -d --wait` starts it together with PostgreSQL and Mailpit, which receives its mails. README.md says how to run everything.
 
 # Guidance for agents
 
@@ -28,6 +28,7 @@ crates/persuader-client/
 desktop/              Tauri app: web/ in a window; its Rust side holds the token and sends the requests
 web/                  React interface for browser and desktop app; api.ts has all calls, locales/ all texts (DE, EN)
 docker/keycloak/      test realm, imported by compose.yaml
+docker/caddy/         HTTPS and a public address for tests, used by compose.public.yaml
 core/                 submodule persuader: config schema and crates/persuader-config
 workbench/            submodule persuader-workbench: the component library packages/glut
 ```
@@ -52,6 +53,8 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   with stories. Texts are only in `web/src/locales/`, in both languages.
 - Secrets: tokens, codes and states are stored as hashes. Never log them. Profiles hold no API keys. No secret on
   the command line.
+- What `docker/caddy/Caddyfile` passes on is reachable from the internet: never the admin console, Mailpit or the
+  database. `compose.public.yaml` has no default passwords.
 - New accounts wait for an administrator, because anybody can have an account at GitHub, GitLab or Google.
   Only an email address that the provider has confirmed can make somebody an administrator.
 - Accounts of several providers are connected only by the signed-in user, never by the email address.

@@ -20,7 +20,7 @@ Needs Rust 1.94+, Node.js 22+, pnpm and Docker. On Windows use `copy` instead of
 ```sh
 git submodule update --init
 cp .env.example .env
-docker compose up -d --wait     # PostgreSQL and Keycloak
+docker compose up -d --wait     # PostgreSQL, Keycloak and Mailpit
 pnpm install
 pnpm --dir web build
 cargo run
@@ -33,9 +33,14 @@ Open http://localhost:8420 and continue with Keycloak:
 | `admin` | `admin` | administrator, because `.env` names the email address |
 | `anna` | `anna` | waits until the administrator activates the account on the page "Users" |
 
-The admin console of Keycloak is at http://localhost:8081 (`admin`/`admin`). `docker compose down` stops both and
-keeps the database, `docker compose down -v` deletes it. These passwords are public: never make this Keycloak
-reachable from outside.
+The admin console of Keycloak is at http://localhost:8081 (`admin`/`admin`). Its mails, for example after "Forgot
+password?", arrive in Mailpit at http://localhost:8025, whatever the address; none leaves the computer. Other
+programs can send to Mailpit with SMTP at `localhost:1025`, without password and encryption. persuader-server itself
+sends no mails.
+
+`docker compose down` stops everything and keeps the database, `docker compose down -v` deletes it. Keycloak reads
+its realm file again after `down`. The passwords are public: make this setup reachable from outside only as
+described in the next section.
 
 The desktop app: `pnpm --dir desktop tauri dev`, installer with `pnpm --dir desktop tauri build`. Enter
 `http://localhost:8420` there; the sign-in happens in the browser. On Linux it needs `libwebkit2gtk-4.1-dev
@@ -43,6 +48,25 @@ libgtk-3-dev librsvg2-dev`.
 
 While working on the interface, `pnpm --dir web dev` serves it at http://localhost:5180 and passes requests on to the
 server. Set `PERSUADER_SERVER_PUBLIC_URL=http://localhost:5180` for that.
+
+## Test from the internet
+
+`compose.public.yaml` adds Caddy, which brings HTTPS for a domain that leads to this computer (ports 80 and 443
+forwarded by the router, no other program on them). It passes on persuader-server and, below `/keycloak`, the
+sign-in pages of the test realm. PostgreSQL, Mailpit and the admin console of Keycloak stay local.
+
+1. In `.env`, set the domain, both addresses and passwords of your own, as the end of the file describes.
+2. Start it, with a new Keycloak:
+
+   ```sh
+   docker compose -f compose.yaml -f compose.public.yaml down
+   docker compose -f compose.yaml -f compose.public.yaml up -d --wait
+   cargo run
+   ```
+
+The server asks Keycloak at the public address, too, so the domain must also work from this computer. With Docker on
+Linux without Docker Desktop, Caddy reaches the server only with `PERSUADER_SERVER_LISTEN=0.0.0.0:8420`. If you
+have a Caddy of your own, use the rules in `docker/caddy/Caddyfile` with `localhost:8081` and `localhost:8420`.
 
 ## Sign-in with GitHub, GitLab and Google
 
