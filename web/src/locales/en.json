@@ -1,0 +1,144 @@
+{
+  "brand": "persuader server",
+  "language": "Language",
+  "retry": "Try again",
+  "cancel": "Cancel",
+  "signOut": "Sign out",
+  "nav": { "label": "Areas", "profiles": "Profiles", "users": "Users", "providers": "Sign-in", "account": "Account" },
+  "role": { "user": "User", "admin": "Administrator" },
+  "state": { "pending": "Waiting", "active": "Active", "blocked": "Blocked" },
+  "failure": {
+    "sign_in_required": "Your session has ended. Sign in again.",
+    "not_active": "An administrator has to activate your account.",
+    "forbidden": "You are not allowed to do that.",
+    "not_found": "This entry no longer exists.",
+    "outdated": "Somebody else changed the profile in the meantime. Open it again to see the current state.",
+    "name_taken": "There is already a profile with this name.",
+    "provider_not_ready": "This provider is not set up yet.",
+    "invalid": "Some values are wrong.",
+    "unreachable": "The server cannot be reached.",
+    "internal": "The server could not answer. Its log has the details."
+  },
+  "login": {
+    "title": "Sign in",
+    "subtitle": "The central configuration of your persuader tools.",
+    "with": "Continue with {{provider}}",
+    "forTool": "A persuader tool wants to use your account. Sign in first.",
+    "none": "No provider is turned on.",
+    "missing": "Not set up yet: {{providers}}. The server needs a client id and a secret for them.",
+    "error": {
+      "login_failed": "The sign-in failed. The log of the server has the details.",
+      "login_expired": "The sign-in took too long or was started in another browser. Try again.",
+      "login_cancelled": "The sign-in was cancelled.",
+      "provider_not_ready": "This provider is not set up yet.",
+      "blocked": "Your account is blocked.",
+      "account_taken": "This account already belongs to another user."
+    }
+  },
+  "waiting": {
+    "title": "Almost there",
+    "pending": "An administrator has to activate your account.",
+    "blocked": "Your account is blocked.",
+    "hint": "You are signed in as {{account}}.",
+    "check": "Check again"
+  },
+  "server": {
+    "title": "Connect to a server",
+    "subtitle": "You sign in in your browser.",
+    "url": "Address of the server",
+    "urlHint": "Without https only in your own network.",
+    "connect": "Connect",
+    "known": "Known servers",
+    "signedIn": "Signed in",
+    "forget": "Forget",
+    "signInAgain": "Sign in again",
+    "open": "Open",
+    "other": "Another server",
+    "change": "Change the server",
+    "waiting": "Continue in your browser",
+    "waitingHint": "Sign in there and allow the access. This window then goes on by itself.",
+    "failed": "The connection failed."
+  },
+  "connect": {
+    "title": "Connect a tool",
+    "wrong": "The address is incomplete. Start the sign-in in the tool again.",
+    "question": "Allow “{{name}}” to use your account?",
+    "note": "The tool on this computer can then read and change the profiles of {{account}}. Only allow this if you have just started the sign-in there. You can end the access on the page “Account”.",
+    "allow": "Allow",
+    "deny": "Deny"
+  },
+  "account": {
+    "title": "Account",
+    "identities": "Sign-in accounts",
+    "linked": "Connected",
+    "link": "Connect {{provider}}",
+    "linkHint": "Then you can also sign in with {{provider}}.",
+    "linkInBrowser": "Connect more accounts in the browser",
+    "sessions": "Signed-in devices",
+    "sessionsHint": "Browsers and persuader tools that use your account.",
+    "kind": { "web": "Browser", "device": "Tool" },
+    "current": "This device",
+    "sessionDates": "Last used {{used}}, valid until {{expires}}",
+    "end": "Sign out",
+    "endNamed": "Sign out {{name}}"
+  },
+  "providers": {
+    "title": "Sign-in providers",
+    "subtitle": "Turned on in the options of the server.",
+    "ready": "Ready",
+    "open": "Not set up",
+    "callback": "Callback address registered at the provider:",
+    "setup": "Register this callback address at the provider and set {{variable}}_CLIENT_ID and {{variable}}_CLIENT_SECRET for the server:"
+  },
+  "users": {
+    "title": "Users",
+    "subtitle": "Whoever signs in for the first time waits here until you activate the account.",
+    "name": "Name",
+    "state": "State",
+    "role": "Role",
+    "roleOf": "Role of {{name}}",
+    "lastLogin": "Last sign-in",
+    "actions": "Actions",
+    "activate": "Activate",
+    "block": "Block",
+    "profilesOf": "Profiles of {{name}}",
+    "delete": "Delete",
+    "deleteQuestion": "Delete {{name}} with all profiles?",
+    "deleteNote": "This cannot be undone. Whoever is deleted can sign in again as a new user; block them to prevent that.",
+    "you": "You"
+  },
+  "profiles": {
+    "title": "My profiles",
+    "titleOf": "Profiles of {{name}}",
+    "subtitle": "Each profile is an environment for one kind of work: model, tools and rules.",
+    "new": "New profile",
+    "back": "All users",
+    "none": "There are no profiles yet.",
+    "noneHint": "Create one for planning or software development, for example.",
+    "changed": "Changed {{date}}",
+    "settings_one": "{{count}} setting",
+    "settings_other": "{{count}} settings",
+    "edit": "Edit",
+    "delete": "Delete",
+    "deleteQuestion": "Delete the profile “{{name}}”?"
+  },
+  "editor": {
+    "edit": "Edit “{{name}}”",
+    "subtitle": "The settings are a part of persuader's config file.",
+    "template": "Template",
+    "name": "Name",
+    "description": "Description",
+    "config": "Settings (JSON)",
+    "configHint": "Checked against persuader's config schema. No API keys or other secrets: name environment variables instead.",
+    "noJson": "This is no valid JSON: {{reason}}",
+    "save": "Save"
+  },
+  "template": {
+    "empty": { "name": "Empty", "description": "" },
+    "planning": { "name": "Project planning", "description": "Answers and plans without editing files." },
+    "development": {
+      "name": "Software development",
+      "description": "Edits files and works with GitHub and GitLab through MCP."
+    }
+  }
+}

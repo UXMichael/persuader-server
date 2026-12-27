@@ -2,9 +2,62 @@
 Zentralisierte Server zur Konfiguration der Persuader Werkzeug reihe.
 Es sollen nutzer verwaltet werden können. Auch zentralisierte Umegebungsprofile pro Nutzer.
 EIn Nutzer kann zum Beispiel ein Profil haben welches nur zur Projektplanung ist. Und ein Profil zur Softwareentwicklung welches zum Beispiel MCP Tools beeinhaltet und Git / Gitlab / github werkzeuge. In den Persuader Werkzeugen können mehrere Persuader Server hinterlegt sein welche bei einem eingeloggten Nutzer sich die Profile vom Persuader Server holt.
-Zur Ausfallsicherheit können mehrere persuader server laufen. Diese dürfen sich nicht stören. Zu klären ist wie die Server untereinander kommunizieren um sich zu synchronisieren.
+Zur Ausfallsicherheit können mehrere persuader server laufen. Diese dürfen sich nicht stören. Entschieden (2026-12-27): Alle Server nutzen dieselbe PostgreSQL-Datenbank und sprechen nicht direkt miteinander.
 
 # Development
 Zum entwickeln wird ein Keycloak als docker container verwendet.
 
+`docker compose up -d --wait` starts it together with PostgreSQL. README.md says how to run everything.
 
+# Guidance for agents
+
+## Layout
+
+```
+src/                  the server (axum, sqlx)
+  main.rs             start, router, headers
+  config.rs           options: command line, PERSUADER_SERVER_* or .env; client secrets from the environment only
+  auth/mod.rs         sign-in at a provider and the way back; oidc.rs (GitLab, Google, Keycloak), github.rs (OAuth 2.0),
+                      session.rs (who sends a request: `Caller`, `Active`, `Admin`), device.rs (sign-in of tools)
+  api.rs              JSON interface below /api/v1
+  profiles.rs         checks a profile against the config schema of persuader
+  store.rs            all SQL; migrations/ is applied at the start
+  tests.rs            whole requests, each test with a database of its own
+crates/persuader-client/
+                      for every persuader tool: sign-in through the browser, `servers.json` with the tokens, requests
+desktop/              Tauri app: web/ in a window; its Rust side holds the token and sends the requests
+web/                  React interface for browser and desktop app; api.ts has all calls, locales/ all texts (DE, EN)
+docker/keycloak/      test realm, imported by compose.yaml
+core/                 submodule persuader: config schema and crates/persuader-config
+workbench/            submodule persuader-workbench: the component library packages/glut
+```
+
+## Commands
+
+```sh
+docker compose up -d --wait         # PostgreSQL and Keycloak, needed for the tests of the server
+cargo test                          # server and client; DATABASE_URL comes from .env
+cargo test -- --ignored             # sign-in through the real Keycloak
+cargo test -p persuader-server-desktop      # needs the Tauri libraries on Linux
+cargo clippy --workspace --all-targets
+cd web && pnpm typecheck && pnpm test && pnpm build
+```
+
+## Rules
+
+- **Never change files in `core/` or `workbench/`.** Change them in their repositories, then move the submodule.
+- Several servers run at the same time: keep nothing in memory that another server needs. Changes to the schema
+  are new files in `migrations/`; the previous version must be able to work with it while servers are updated.
+- Interface: use Glut. A new component that is useful elsewhere goes into `packages/glut` of persuader-workbench,
+  with stories. Texts are only in `web/src/locales/`, in both languages.
+- Secrets: tokens, codes and states are stored as hashes. Never log them. Profiles hold no API keys. No secret on
+  the command line.
+- New accounts wait for an administrator, because anybody can have an account at GitHub, GitLab or Google.
+  Only an email address that the provider has confirmed can make somebody an administrator.
+- Accounts of several providers are connected only by the signed-in user, never by the email address.
+- Requests with the session cookie that change something need the header `x-persuader-request`.
+- A profile can name programs (MCP servers) and approval rules. A tool that uses profiles must ask its user before
+  it runs what they name, as persuader does for a project's `.mcp.json`.
+- Rust: edition 2024, `anyhow` with context, no `unwrap()` outside tests. Comments and docs in English.
+- Commits: Conventional Commits. Semantic Versioning: keep the version equal in `Cargo.toml`, `desktop/Cargo.toml`,
+  `desktop/package.json` and `web/package.json`; `crates/persuader-client` has its own.

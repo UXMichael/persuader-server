@@ -1,0 +1,6 @@
+[submodule "core"]
+	path = core
+	url = https://github.com/UXMichael/persuader.git
+[submodule "workbench"]
+	path = workbench
+	url = https://github.com/UXMichael/persuader-workbench.git

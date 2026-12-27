@@ -1,0 +1,144 @@
+{
+  "brand": "persuader server",
+  "language": "Sprache",
+  "retry": "Erneut versuchen",
+  "cancel": "Abbrechen",
+  "signOut": "Abmelden",
+  "nav": { "label": "Bereiche", "profiles": "Profile", "users": "Nutzer", "providers": "Anmeldung", "account": "Konto" },
+  "role": { "user": "Nutzer", "admin": "Administrator" },
+  "state": { "pending": "Wartet", "active": "Aktiv", "blocked": "Gesperrt" },
+  "failure": {
+    "sign_in_required": "Deine Sitzung ist beendet. Melde dich neu an.",
+    "not_active": "Ein Administrator muss dein Konto freischalten.",
+    "forbidden": "Das darfst du nicht.",
+    "not_found": "Diesen Eintrag gibt es nicht mehr.",
+    "outdated": "Jemand anderes hat das Profil inzwischen geändert. Öffne es neu, um den aktuellen Stand zu sehen.",
+    "name_taken": "Es gibt schon ein Profil mit diesem Namen.",
+    "provider_not_ready": "Dieser Anbieter ist noch nicht eingerichtet.",
+    "invalid": "Einige Werte stimmen nicht.",
+    "unreachable": "Der Server ist nicht erreichbar.",
+    "internal": "Der Server konnte nicht antworten. Einzelheiten stehen in seinem Protokoll."
+  },
+  "login": {
+    "title": "Anmelden",
+    "subtitle": "Die zentrale Konfiguration deiner persuader-Werkzeuge.",
+    "with": "Weiter mit {{provider}}",
+    "forTool": "Ein persuader-Werkzeug möchte dein Konto nutzen. Melde dich zuerst an.",
+    "none": "Es ist kein Anbieter eingeschaltet.",
+    "missing": "Noch nicht eingerichtet: {{providers}}. Der Server braucht dafür eine Client-ID und ein Secret.",
+    "error": {
+      "login_failed": "Die Anmeldung ist fehlgeschlagen. Einzelheiten stehen im Protokoll des Servers.",
+      "login_expired": "Die Anmeldung hat zu lange gedauert oder wurde in einem anderen Browser begonnen. Versuche es erneut.",
+      "login_cancelled": "Die Anmeldung wurde abgebrochen.",
+      "provider_not_ready": "Dieser Anbieter ist noch nicht eingerichtet.",
+      "blocked": "Dein Konto ist gesperrt.",
+      "account_taken": "Dieses Konto gehört schon zu einem anderen Nutzer."
+    }
+  },
+  "waiting": {
+    "title": "Fast geschafft",
+    "pending": "Ein Administrator muss dein Konto freischalten.",
+    "blocked": "Dein Konto ist gesperrt.",
+    "hint": "Du bist angemeldet als {{account}}.",
+    "check": "Erneut prüfen"
+  },
+  "server": {
+    "title": "Mit einem Server verbinden",
+    "subtitle": "Du meldest dich in deinem Browser an.",
+    "url": "Adresse des Servers",
+    "urlHint": "Ohne https nur im eigenen Netz.",
+    "connect": "Verbinden",
+    "known": "Bekannte Server",
+    "signedIn": "Angemeldet",
+    "forget": "Vergessen",
+    "signInAgain": "Neu anmelden",
+    "open": "Öffnen",
+    "other": "Anderer Server",
+    "change": "Server wechseln",
+    "waiting": "Weiter im Browser",
+    "waitingHint": "Melde dich dort an und erlaube den Zugriff. Danach geht es in diesem Fenster von selbst weiter.",
+    "failed": "Die Verbindung ist fehlgeschlagen."
+  },
+  "connect": {
+    "title": "Werkzeug verbinden",
+    "wrong": "Die Adresse ist unvollständig. Beginne die Anmeldung im Werkzeug neu.",
+    "question": "Darf „{{name}}“ dein Konto nutzen?",
+    "note": "Das Werkzeug auf diesem Computer kann dann die Profile von {{account}} lesen und ändern. Erlaube es nur, wenn du die Anmeldung gerade dort begonnen hast. Auf der Seite „Konto“ kannst du den Zugriff beenden.",
+    "allow": "Erlauben",
+    "deny": "Ablehnen"
+  },
+  "account": {
+    "title": "Konto",
+    "identities": "Konten zum Anmelden",
+    "linked": "Verbunden",
+    "link": "{{provider}} verbinden",
+    "linkHint": "Danach kannst du dich auch mit {{provider}} anmelden.",
+    "linkInBrowser": "Weitere Konten im Browser verbinden",
+    "sessions": "Angemeldete Geräte",
+    "sessionsHint": "Browser und persuader-Werkzeuge, die dein Konto nutzen.",
+    "kind": { "web": "Browser", "device": "Werkzeug" },
+    "current": "Dieses Gerät",
+    "sessionDates": "Zuletzt genutzt {{used}}, gültig bis {{expires}}",
+    "end": "Abmelden",
+    "endNamed": "{{name}} abmelden"
+  },
+  "providers": {
+    "title": "Anbieter für die Anmeldung",
+    "subtitle": "Eingeschaltet in den Optionen des Servers.",
+    "ready": "Bereit",
+    "open": "Nicht eingerichtet",
+    "callback": "Callback-Adresse, die beim Anbieter eingetragen ist:",
+    "setup": "Trage diese Callback-Adresse beim Anbieter ein und setze {{variable}}_CLIENT_ID und {{variable}}_CLIENT_SECRET für den Server:"
+  },
+  "users": {
+    "title": "Nutzer",
+    "subtitle": "Wer sich zum ersten Mal anmeldet, wartet hier, bis du das Konto freischaltest.",
+    "name": "Name",
+    "state": "Status",
+    "role": "Rolle",
+    "roleOf": "Rolle von {{name}}",
+    "lastLogin": "Letzte Anmeldung",
+    "actions": "Aktionen",
+    "activate": "Freischalten",
+    "block": "Sperren",
+    "profilesOf": "Profile von {{name}}",
+    "delete": "Löschen",
+    "deleteQuestion": "{{name}} mit allen Profilen löschen?",
+    "deleteNote": "Das lässt sich nicht rückgängig machen. Gelöschte können sich als neue Nutzer wieder anmelden; sperre sie, um das zu verhindern.",
+    "you": "Du"
+  },
+  "profiles": {
+    "title": "Meine Profile",
+    "titleOf": "Profile von {{name}}",
+    "subtitle": "Jedes Profil ist eine Umgebung für eine Art von Arbeit: Modell, Werkzeuge und Regeln.",
+    "new": "Neues Profil",
+    "back": "Alle Nutzer",
+    "none": "Es gibt noch keine Profile.",
+    "noneHint": "Lege zum Beispiel eines für die Projektplanung oder die Softwareentwicklung an.",
+    "changed": "Geändert {{date}}",
+    "settings_one": "{{count}} Einstellung",
+    "settings_other": "{{count}} Einstellungen",
+    "edit": "Bearbeiten",
+    "delete": "Löschen",
+    "deleteQuestion": "Profil „{{name}}“ löschen?"
+  },
+  "editor": {
+    "edit": "„{{name}}“ bearbeiten",
+    "subtitle": "Die Einstellungen sind ein Teil von persuaders Config-Datei.",
+    "template": "Vorlage",
+    "name": "Name",
+    "description": "Beschreibung",
+    "config": "Einstellungen (JSON)",
+    "configHint": "Geprüft gegen das Config-Schema von persuader. Keine API-Keys oder andere Geheimnisse: Nenne stattdessen Umgebungsvariablen.",
+    "noJson": "Das ist kein gültiges JSON: {{reason}}",
+    "save": "Speichern"
+  },
+  "template": {
+    "empty": { "name": "Leer", "description": "" },
+    "planning": { "name": "Projektplanung", "description": "Antwortet und plant, ohne Dateien zu ändern." },
+    "development": {
+      "name": "Softwareentwicklung",
+      "description": "Ändert Dateien und arbeitet über MCP mit GitHub und GitLab."
+    }
+  }
+}

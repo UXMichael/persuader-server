@@ -1,0 +1,185 @@
+//! Options of the server: command line, environment or an `.env` file.
+
+use crate::auth::Provider;
+use anyhow::{Context, Result, ensure};
+use clap::{ArgAction, Args, Parser};
+use std::{net::SocketAddr, path::PathBuf};
+use url::Url;
+
+#[derive(Debug, Clone, Parser)]
+#[command(version, about)]
+pub struct Options {
+    /// Address and port to listen on.
+    #[arg(long, env = "PERSUADER_SERVER_LISTEN", default_value = "127.0.0.1:8420")]
+    pub listen: SocketAddr,
+
+    /// Address under which browsers reach the server, without a path. The callback addresses of the sign-in
+    /// providers start with it.
+    #[arg(long, env = "PERSUADER_SERVER_PUBLIC_URL", default_value = "http://localhost:8420")]
+    pub public_url: Url,
+
+    /// PostgreSQL database. Several servers with the same database act as one.
+    #[arg(long, env = "PERSUADER_SERVER_DATABASE_URL", hide_env_values = true)]
+    pub database_url: String,
+
+    /// Directory with the built web interface.
+    #[arg(long, env = "PERSUADER_SERVER_WEB_DIR", default_value = "web/dist")]
+    pub web_dir: PathBuf,
+
+    /// Email addresses, separated by commas, whose owners are administrators as soon as they sign in. The
+    /// provider must have confirmed the address.
+    #[arg(long, env = "PERSUADER_SERVER_ADMINS", value_delimiter = ',')]
+    pub admins: Vec<String>,
+
+    #[command(flatten)]
+    pub github: GitHub,
+    #[command(flatten)]
+    pub gitlab: GitLab,
+    #[command(flatten)]
+    pub google: Google,
+    #[command(flatten)]
+    pub keycloak: Keycloak,
+}
+
+/// Declares the options of a provider: they differ only in their names and defaults.
+macro_rules! provider_options {
+    ($name:ident, $label:literal, $id:literal, $env:literal, $enabled:literal, $url:literal) => {
+        #[derive(Debug, Clone, Args)]
+        pub struct $name {
+            #[arg(id = concat!($id, "-enabled"), long = $id, value_name = "BOOL",
+                  env = concat!("PERSUADER_SERVER_", $env), default_value_t = $enabled, action = ArgAction::Set,
+                  help = concat!("Offer to sign in with ", $label, "."))]
+            pub enabled: bool,
+            #[arg(id = concat!($id, "-url"), long = concat!($id, "-url"), value_name = "URL",
+                  env = concat!("PERSUADER_SERVER_", $env, "_URL"), default_value = $url,
+                  help = concat!("Address of ", $label, "."))]
+            pub url: Url,
+            #[arg(id = concat!($id, "-client-id"), long = concat!($id, "-client-id"), value_name = "ID",
+                  env = concat!("PERSUADER_SERVER_", $env, "_CLIENT_ID"), default_value = "",
+                  help = concat!("Client id that ", $label, " gave this server."))]
+            pub client_id: String,
+            /// From the environment only: the command line is visible to other users of the computer.
+            #[arg(skip = secret(concat!("PERSUADER_SERVER_", $env, "_CLIENT_SECRET")))]
+            pub client_secret: String,
+        }
+    };
+}
+
+provider_options!(GitHub, "GitHub", "github", "GITHUB", true, "https://github.com");
+provider_options!(GitLab, "GitLab", "gitlab", "GITLAB", true, "https://gitlab.com");
+provider_options!(Google, "Google", "google", "GOOGLE", true, "https://accounts.google.com");
+provider_options!(
+    Keycloak,
+    "Keycloak",
+    "keycloak",
+    "KEYCLOAK",
+    false,
+    "http://localhost:8081/realms/persuader"
+);
+
+fn secret(name: &str) -> String {
+    std::env::var(name).unwrap_or_default()
+}
+
+impl Options {
+    /// Without the environment: sqlx reads the developer's `.env` while the tests run.
+    #[cfg(test)]
+    pub fn for_test(arguments: &[&str]) -> Self {
+        use clap::{CommandFactory, FromArgMatches};
+        let command = Self::command().mut_args(|argument| argument.env(None::<&str>));
+        let base = ["persuader-server", "--database-url", "unused"];
+        let matches = command.get_matches_from(base.iter().chain(arguments));
+        let mut options = Self::from_arg_matches(&matches).unwrap();
+        options.github.client_secret.clear();
+        options.gitlab.client_secret.clear();
+        options.google.client_secret.clear();
+        options.keycloak.client_secret.clear();
+        options
+    }
+
+    pub fn check(&self) -> Result<()> {
+        let url = &self.public_url;
+        ensure!(
+            matches!(url.scheme(), "http" | "https") && url.path() == "/" && url.query().is_none(),
+            "the public URL {url} must be http(s)://host[:port] without a path"
+        );
+        Ok(())
+    }
+
+    /// Cookies are sent over HTTPS only when browsers use HTTPS.
+    pub fn secure_cookies(&self) -> bool {
+        self.public_url.scheme() == "https"
+    }
+
+    pub fn is_admin(&self, email: &str) -> bool {
+        self.admins
+            .iter()
+            .map(|admin| admin.trim())
+            .any(|admin| !admin.is_empty() && admin.eq_ignore_ascii_case(email))
+    }
+
+    /// The providers that are turned on, in the order of the sign-in page.
+    pub fn providers(&self) -> Result<Vec<Provider>> {
+        macro_rules! provider {
+            ($options:expr, $id:literal, $label:literal) => {
+                $options.enabled.then(|| Provider {
+                    id: $id,
+                    label: $label,
+                    url: $options.url.clone(),
+                    client_id: $options.client_id.trim().to_owned(),
+                    client_secret: $options.client_secret.trim().to_owned(),
+                })
+            };
+        }
+        let providers: Vec<_> = [
+            provider!(self.github, "github", "GitHub"),
+            provider!(self.gitlab, "gitlab", "GitLab"),
+            provider!(self.google, "google", "Google"),
+            provider!(self.keycloak, "keycloak", "Keycloak"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        for provider in &providers {
+            provider.url.host_str().with_context(|| format!("the URL of {} has no host", provider.label))?;
+        }
+        Ok(providers)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn github_gitlab_and_google_are_on_by_default() {
+        let ids: Vec<_> = Options::for_test(&[]).providers().unwrap().iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["github", "gitlab", "google"]);
+        let ids: Vec<_> = Options::for_test(&["--google", "false", "--keycloak", "true"])
+            .providers()
+            .unwrap()
+            .iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(ids, ["github", "gitlab", "keycloak"]);
+    }
+
+    #[test]
+    fn a_provider_without_credentials_is_not_ready() {
+        let options = Options::for_test(&["--github-client-id", "abc"]);
+        assert!(!options.providers().unwrap()[0].ready());
+    }
+
+    #[test]
+    fn admins_are_compared_without_case_and_never_empty() {
+        let options = Options::for_test(&["--admins", "Ann@example.com, bob@example.com,"]);
+        assert!(options.is_admin("ann@example.com") && options.is_admin("bob@example.com"));
+        assert!(!options.is_admin("") && !options.is_admin("eve@example.com"));
+    }
+
+    #[test]
+    fn the_public_url_has_no_path() {
+        assert!(Options::for_test(&["--public-url", "https://example.com"]).check().is_ok());
+        assert!(Options::for_test(&["--public-url", "https://example.com/app"]).check().is_err());
+    }
+}

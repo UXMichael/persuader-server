@@ -1,0 +1,29 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "persuader server",
+  "identifier": "io.github.uxmichael.persuader-server",
+  "build": {
+    "beforeDevCommand": "pnpm --dir ../web dev",
+    "devUrl": "http://localhost:5180",
+    "beforeBuildCommand": "pnpm --dir ../web build",
+    "frontendDist": "../web/dist"
+  },
+  "app": {
+    "windows": [{ "title": "persuader server", "width": 1100, "height": 760, "minWidth": 720, "minHeight": 480 }],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'",
+      "dangerousDisableAssetCspModification": ["style-src"],
+      "devCsp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "publisher": "UXMichael",
+    "category": "DeveloperTool",
+    "shortDescription": "Central configuration for the persuader tools",
+    "licenseFile": "../LICENSE",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "windows": { "nsis": { "languages": ["English", "German"] } }
+  }
+}
