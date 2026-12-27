@@ -21,6 +21,8 @@ src/                  the server (axum, sqlx)
                       session.rs (who sends a request: `Caller`, `Active`, `Admin`), device.rs (sign-in of tools)
   api.rs              JSON interface below /api/v1
   profiles.rs         checks a profile against the config schema of persuader
+  knowledge/          topics with documents and their search: mod.rs (search, computing vectors), api.rs, text.rs (documents
+                      to passages), words.rs (keywords, BM25), embeddings.rs (embedding model), index.rs (LanceDB)
   projects.rs         teams, projects, boards and work items: who may see and change what (`Rights`)
   store.rs, store/    all SQL; migrations/ is applied at the start
   tests.rs            whole requests, each test with a database of its own
@@ -30,7 +32,7 @@ desktop/              Tauri app: web/ in a window; its Rust side holds the token
 web/                  React interface for browser and desktop app; api.ts has all calls, locales/ all texts (DE, EN)
 docker/keycloak/      test realm, imported by compose.yaml
 docker/caddy/         HTTPS and a public address for tests, used by compose.public.yaml
-core/                 submodule persuader: config schema and crates/persuader-config
+core/                 submodule persuader: config schema, crates/persuader-config and persuader-knowledge (LanceDB)
 workbench/            submodule persuader-workbench: the component library packages/glut
 ```
 
@@ -50,6 +52,8 @@ cd web && pnpm typecheck && pnpm test && pnpm build
 - **Never change files in `core/` or `workbench/`.** Change them in their repositories, then move the submodule.
 - Several servers run at the same time: keep nothing in memory that another server needs. Changes to the schema
   are new files in `migrations/`; the previous version must be able to work with it while servers are updated.
+- The LanceDB files of a server are only a copy of the table `embeddings`. What a search finds is read from PostgreSQL,
+  so rights and deletions count at once. `Store::topics` alone decides who may read a topic.
 - Interface: use Glut. A new component that is useful elsewhere goes into `packages/glut` of persuader-workbench,
   with stories. Texts are only in `web/src/locales/`, in both languages.
 - Secrets: tokens, codes and states are stored as hashes. Never log them. Profiles hold no API keys. No secret on

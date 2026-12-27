@@ -17,12 +17,14 @@ import { LANGUAGES, setLanguage, useTexts, type Language } from "./i18n";
 import { AccountPage } from "./pages/AccountPage";
 import { BoardPage } from "./pages/BoardPage";
 import { ConnectPage } from "./pages/ConnectPage";
+import { KnowledgePage } from "./pages/KnowledgePage";
 import { LoginPage } from "./pages/LoginPage";
 import { ProfilesPage } from "./pages/ProfilesPage";
 import { ProjectPage, ProjectsPage } from "./pages/ProjectsPage";
 import { ProvidersPage } from "./pages/ProvidersPage";
 import { ServerPage } from "./pages/ServerPage";
 import { TeamsPage } from "./pages/TeamsPage";
+import { TopicPage } from "./pages/TopicPage";
 import { UsersPage } from "./pages/UsersPage";
 
 type State =
@@ -167,6 +169,7 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
     { value: "", label: t("nav.profiles") },
     { value: "projects", label: t("nav.projects") },
     { value: "teams", label: t("nav.teams") },
+    { value: "knowledge", label: t("nav.knowledge") },
     ...(isAdmin
       ? [
           { value: "users", label: t("nav.users") },
@@ -183,6 +186,9 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
     if (area === "boards" && id) return <BoardPage key={id} id={id} me={me} />;
     if (area === "teams") return <TeamsPage me={me} />;
     if (area === "account") return <AccountPage me={me} providers={info.providers} />;
+    if (area === "knowledge") {
+      return id ? <TopicPage key={id} topicKey={id} isAdmin={isAdmin} /> : <KnowledgePage isAdmin={isAdmin} />;
+    }
     if (area === "providers" && isAdmin) return <ProvidersPage />;
     if (area === "users" && isAdmin) {
       return id ? <ProfilesPage key={id} user={id} /> : <UsersPage me={me} />;

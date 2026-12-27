@@ -1,8 +1,9 @@
 [package]
 name = "persuader-server"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
-rust-version = "1.94"
+# Required by LanceDB in persuader-knowledge.
+rust-version = "1.95"
 description = "Central configuration, users and sign-in for the persuader tools"
 license = "Apache-2.0"
 repository = "https://github.com/UXMichael/persuader-server"
@@ -18,10 +19,14 @@ dotenvy = "0.15"
 # Only to check configs against the schema that is part of the program, so nothing is ever loaded.
 jsonschema = { version = "0.67", default-features = false, features = ["idna"] }
 openidconnect = "4"
+pdf-extract = "0.12"
 persuader-config = { path = "core/crates/persuader-config" }
+# Vector database for the search by meaning. The first build takes several minutes because of it.
+persuader-knowledge = { path = "core/crates/persuader-knowledge" }
 rand = "0.9"
 # The version that openidconnect uses. Certificates of the system: a company's Keycloak often has its own CA.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+rust-stemmers = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
@@ -35,6 +40,7 @@ uuid = { version = "1", features = ["serde", "v4"] }
 
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["cookies"] }
+tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 
 [workspace]

@@ -7,6 +7,7 @@ mod api;
 mod auth;
 mod config;
 mod error;
+mod knowledge;
 mod profiles;
 mod projects;
 mod secret;
@@ -33,18 +34,23 @@ use tracing_subscriber::EnvFilter;
 const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; \
                    object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
+/// LanceDB reports every file it opens.
+const LOG: &str = "info,lance=warn";
+
 #[derive(Clone)]
 pub struct App {
     pub store: Store,
     pub options: Arc<Options>,
     pub auth: Arc<auth::Auth>,
+    pub knowledge: Arc<knowledge::Knowledge>,
 }
 
 impl App {
     fn new(store: Store, options: Options) -> Result<Self> {
         options.check()?;
         let auth = auth::Auth::new(options.providers()?)?;
-        Ok(Self { store, options: Arc::new(options), auth: Arc::new(auth) })
+        let knowledge = Arc::new(knowledge::Knowledge::new(store.clone(), &options)?);
+        Ok(Self { store, options: Arc::new(options), auth: Arc::new(auth), knowledge })
     }
 }
 
@@ -55,7 +61,7 @@ async fn main() -> Result<()> {
         _ => {}
     }
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| LOG.into()))
         .init();
 
     let options = Options::parse();
@@ -81,6 +87,9 @@ async fn main() -> Result<()> {
         }
     });
 
+    let knowledge = app.knowledge.clone();
+    tokio::spawn(async move { knowledge.run().await });
+
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("could not listen on {listen}"))?;
@@ -96,6 +105,7 @@ fn router(app: App) -> Router {
     let header = |name, value| SetResponseHeaderLayer::overriding(name, HeaderValue::from_static(value));
     let dynamic = api::router()
         .merge(projects::router())
+        .merge(knowledge::router())
         .merge(auth::router())
         .layer(header(header::CACHE_CONTROL, "no-store"));
     Router::new()

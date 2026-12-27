@@ -1,7 +1,9 @@
 //! Everything the server keeps, in PostgreSQL. All SQL is here and in `store/`.
 
+mod knowledge;
 mod projects;
 
+pub use knowledge::*;
 pub use projects::*;
 
 use crate::{

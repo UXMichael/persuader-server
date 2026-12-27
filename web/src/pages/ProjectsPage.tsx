@@ -27,6 +27,7 @@ import { navigate, useAction, useFailureText, useLoaded } from "../hooks";
 import { useTexts } from "../i18n";
 import { Question } from "../Question";
 import { BoardForm } from "./BoardForm";
+import { ProjectKnowledge } from "./ProjectKnowledge";
 import { isAtField, NameFields } from "./NameFields";
 
 const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
@@ -160,6 +161,7 @@ export function ProjectPage({ id }: { id: string }) {
           ))}
         </SummaryGrid>
       </Panel>
+      <ProjectKnowledge project={project} onChanged={reload} />
       <Panel small title={t("projects.teams")}>
         {project.teams.length === 0 && <p className="muted">{t("projects.onlyAdmins")}</p>}
         <EntryList aria-label={t("projects.teams")}>
