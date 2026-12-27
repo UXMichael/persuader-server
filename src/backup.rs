@@ -262,7 +262,9 @@ mod tests {
     use super::*;
     use crate::{
         db::tests::{empty, ready},
+        pm2::{Status, UnitKind},
         store::{Account, SessionKind, Store},
+        values,
     };
     use serde_json::json;
 
@@ -318,6 +320,37 @@ mod tests {
         let same = copy.profile(profile.id).await.unwrap().unwrap();
         assert_eq!((same.description.as_str(), same.config.to_string()), ("", config.to_string()));
         assert_eq!(copy.sign_in(&account, false).await.unwrap().id, user.id);
+    }
+
+    #[tokio::test]
+    async fn a_backup_keeps_portfolios_with_what_is_in_them() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("test.backup");
+        let db = ready().await;
+        let store = Store::new(db.clone());
+        let portfolio =
+            store.create_unit(UnitKind::Portfolio, "Shop", "", None, Status::Running).await.unwrap();
+        let mut programmes = Vec::new();
+        for name in ["Orders", "Returns", "Payment"] {
+            let place = Some(portfolio);
+            programmes.push(
+                store.create_unit(UnitKind::Programme, name, "", place, Status::Running).await.unwrap(),
+            );
+        }
+        // The organisation, which is not listed.
+        db.execute("INSERT INTO units (id, kind) VALUES ($1, 'organisation')", values![Uuid::nil()])
+            .await
+            .unwrap();
+
+        // Five units and the names of the portfolio and the programmes.
+        assert_eq!(write(&db, &path).await.unwrap(), 9);
+        let copy = empty().await;
+        assert_eq!(restore(&copy, &path).await.unwrap(), 9);
+        let units = Store::new(copy).units().await.unwrap();
+        assert_eq!(units.len(), 4);
+        for unit in units {
+            assert_eq!(unit.parent_id, programmes.contains(&unit.id).then_some(portfolio), "{}", unit.name);
+        }
     }
 
     #[tokio::test]

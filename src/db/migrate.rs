@@ -23,6 +23,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 3, name: "projects", sql: include_str!("../../migrations/0003_projects.sql") },
     Migration { version: 4, name: "knowledge", sql: include_str!("../../migrations/0004_knowledge.sql") },
     Migration { version: 5, name: "servers", sql: include_str!("../../migrations/0005_servers.sql") },
+    Migration { version: 6, name: "pm2", sql: include_str!("../../migrations/0006_pm2.sql") },
     Migration { version: 7, name: "extensions", sql: include_str!("../../migrations/0007_extensions.sql") },
 ];
 

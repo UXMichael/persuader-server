@@ -46,6 +46,7 @@ export function setLanguage(next: Language) {
 }
 
 export const useTexts = () => useTranslation().t;
+export const useLanguage = () => useTranslation().i18n.language as Language;
 
 export const formatDate = (value: string) =>
   new Intl.DateTimeFormat(language(), { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));

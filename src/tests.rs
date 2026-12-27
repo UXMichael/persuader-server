@@ -509,6 +509,53 @@ async fn the_teams_of_a_project_read_its_topics() {
     assert_eq!(status(&app, Method::GET, &documents, &lea, Value::Null).await, 404);
 }
 
+/// As they see the project itself.
+#[tokio::test]
+async fn roles_in_a_project_and_above_it_read_its_topics() {
+    let db = ready().await;
+    let app = app(&db, &[]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let (eve_id, eve) = user(&app, "eve", Role::User).await;
+    let unit = async |kind: &str, name: &str, parent: Value| {
+        create(&app, "/api/v1/units", &admin, json!({ "kind": kind, "name": name, "parent_id": parent }))
+            .await
+    };
+    let portfolio = unit("portfolio", "Sales", Value::Null).await;
+    let programme = unit("programme", "Trade", json!(portfolio)).await;
+    let other = unit("programme", "Other", json!(portfolio)).await;
+    let project = json!({ "name": "Shop", "teams": [], "parent_id": programme });
+    let project = create(&app, "/api/v1/projects", &admin, project).await;
+    let alone = create(&app, "/api/v1/projects", &admin, json!({ "name": "Alone", "teams": [] })).await;
+    let direct = json!({ "name": "Direct", "teams": [], "parent_id": portfolio });
+    let direct = create(&app, "/api/v1/projects", &admin, direct).await;
+    for (project, name) in [(&project, "Tax"), (&alone, "Pets"), (&direct, "Law")] {
+        let topic = new_topic(&app, &admin, name, false).await;
+        let link = format!("/api/v1/projects/{project}/topics/{topic}");
+        assert_eq!(status(&app, Method::PUT, &link, &admin, Value::Null).await, 204);
+    }
+
+    let organisation = Uuid::nil().to_string();
+    let cases = [
+        (&project, "pm", json!(["tax"])),
+        (&alone, "pm", json!(["pets"])),
+        (&programme, "pgm", json!(["tax"])),
+        (&other, "pgm", json!([])),
+        (&portfolio, "pfm", json!(["law", "tax"])),
+        (&organisation, "pfdg", json!(["law", "pets", "tax"])),
+    ];
+    for (unit, role, expected) in cases {
+        let path = format!("/api/v1/units/{unit}/roles/{role}/{eve_id}");
+        assert_eq!(status(&app, Method::PUT, &path, &admin, Value::Null).await, 204, "{role}");
+        let topics = read(&app, "/api/v1/knowledge", &eve).await.body["topics"].clone();
+        let keys: Vec<_> = topics.as_array().unwrap().iter().map(|topic| &topic["key"]).collect();
+        assert_eq!(json!(keys), expected, "{role}");
+        assert!(topics.as_array().unwrap().iter().all(|topic| topic["can_edit"] == false));
+        let seen = read(&app, "/api/v1/projects", &eve).await.body;
+        assert_eq!(seen.as_array().unwrap().len(), keys.len(), "{role}");
+        assert_eq!(status(&app, Method::DELETE, &path, &admin, Value::Null).await, 204);
+    }
+}
+
 #[tokio::test]
 async fn a_topic_is_saved_over_the_version_it_was_opened_with() {
     let db = ready().await;
@@ -884,4 +931,247 @@ async fn files_that_are_no_extension_are_refused_with_the_reason() {
         let message = answer.body["issues"][0]["message"].as_str().unwrap();
         assert!(message.contains(reason) && !message.contains("/tmp"), "{message}");
     }
+}
+
+/// The word of a status or phase of a unit.
+async fn at(app: &App, unit: &str, credential: &str) -> (String, String) {
+    let unit = read(app, &format!("/api/v1/units/{unit}"), credential).await.body;
+    let word = |key: &str| unit[key].as_str().unwrap_or_default().to_owned();
+    (word("status"), word("phase"))
+}
+
+/// Takes a step from where the unit is now.
+async fn step(app: &App, unit: &str, credential: &str, step: &str, more: Value) -> Answer {
+    let (status, phase) = {
+        let admin = user(app, "ada", Role::Admin).await.1;
+        at(app, unit, &admin).await
+    };
+    let mut body = json!({ "step": step, "status": status, "phase": phase });
+    body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    send(app, Method::POST, &format!("/api/v1/units/{unit}/steps"), credential, body).await
+}
+
+/// Writes a document and has it approved.
+async fn settle(app: &App, unit: &str, artefact: &str, writer: &str, approver: &str) {
+    let path = format!("/api/v1/units/{unit}/documents/{artefact}");
+    let text = json!({ "content": "# Why", "version": 0 });
+    assert_eq!(status(app, Method::PUT, &path, writer, text).await, 204, "{artefact}");
+    let decide = format!("{path}/decision");
+    for (who, decision) in [(writer, "submit"), (approver, "approve")] {
+        let body = json!({ "decision": decision, "version": 1 });
+        assert_eq!(status(app, Method::POST, &decide, who, body).await, 204, "{decision} {artefact}");
+    }
+}
+
+#[tokio::test]
+async fn a_project_goes_through_its_portfolio() {
+    let db = ready().await;
+    let app = app(&db, &[]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let (dan_id, dan) = user(&app, "dan", Role::User).await;
+    let (mia_id, mia) = user(&app, "mia", Role::User).await;
+    let (oli_id, oli) = user(&app, "oli", Role::User).await;
+    let (pam_id, pam) = user(&app, "pam", Role::User).await;
+    let (_, eve) = user(&app, "eve", Role::User).await;
+    let role = |unit: &str, role: &str, user: Uuid| format!("/api/v1/units/{unit}/roles/{role}/{user}");
+    let nil = Uuid::nil().to_string();
+
+    // The administrator appoints the directing group, and the roles go on from there.
+    let portfolio = json!({ "kind": "portfolio", "name": "Digital" });
+    assert_eq!(status(&app, Method::POST, "/api/v1/units", &dan, portfolio.clone()).await, 403);
+    assert_eq!(status(&app, Method::PUT, &role(&nil, "pfdg", dan_id), &dan, Value::Null).await, 403);
+    assert_eq!(status(&app, Method::PUT, &role(&nil, "pm", dan_id), &admin, Value::Null).await, 400);
+    assert_eq!(status(&app, Method::PUT, &role(&nil, "pfdg", dan_id), &admin, Value::Null).await, 204);
+    let digital = create(&app, "/api/v1/units", &dan, portfolio).await;
+    assert_eq!(status(&app, Method::GET, &format!("/api/v1/units/{digital}"), &mia, Value::Null).await, 404);
+    assert_eq!(status(&app, Method::PUT, &role(&digital, "pfm", mia_id), &dan, Value::Null).await, 204);
+    assert_eq!(status(&app, Method::PUT, &role(&digital, "pfm", oli_id), &mia, Value::Null).await, 403);
+
+    let new = json!({ "name": "Shop", "teams": [], "parent_id": digital });
+    let shop = create(&app, "/api/v1/projects", &mia, new).await;
+    assert_eq!(at(&app, &shop, &mia).await.0, "identified");
+    assert_eq!(status(&app, Method::PUT, &role(&shop, "po", oli_id), &mia, Value::Null).await, 204);
+    assert_eq!(status(&app, Method::PUT, &role(&shop, "pm", pam_id), &oli, Value::Null).await, 204);
+    // The project manager does not choose who checks them.
+    assert_eq!(status(&app, Method::PUT, &role(&shop, "po", pam_id), &pam, Value::Null).await, 403);
+    assert_eq!(status(&app, Method::GET, &format!("/api/v1/units/{shop}"), &eve, Value::Null).await, 404);
+    // Those in the project know the name of the portfolio, no more.
+    let seen = read(&app, &format!("/api/v1/projects/{shop}"), &pam).await.body;
+    assert_eq!((&seen["parent"]["name"], &seen["parent"]["open"]), (&json!("Digital"), &json!(false)));
+    assert_eq!((&seen["manage"], &seen["status"]), (&json!(true), &json!("identified")));
+
+    assert_eq!(step(&app, &shop, &mia, "approve", json!({})).await.status, 403);
+    assert_eq!(step(&app, &shop, &dan, "approve", json!({})).await.status, 400);
+    assert_eq!(step(&app, &shop, &mia, "evaluate", json!({ "note": "fits" })).await.status, 204);
+    assert_eq!(step(&app, &shop, &mia, "prioritise", json!({})).await.status, 422);
+    assert_eq!(step(&app, &shop, &mia, "prioritise", json!({ "priority": 2 })).await.status, 204);
+    let waiting = step(&app, &shop, &dan, "approve", json!({})).await;
+    assert_eq!(waiting.body["issues"][0]["path"], "project_initiation_request");
+    settle(&app, &shop, "project_initiation_request", &oli, &oli).await;
+    assert_eq!(step(&app, &shop, &dan, "approve", json!({})).await.status, 204);
+    assert_eq!(step(&app, &shop, &pam, "start", json!({})).await.status, 204);
+
+    // The gate opens with the documents, and for the owner only.
+    settle(&app, &shop, "business_case", &pam, &oli).await;
+    let refused = step(&app, &shop, &oli, "advance", json!({})).await;
+    assert_eq!(refused.body["issues"].as_array().unwrap().len(), 1);
+    settle(&app, &shop, "project_charter", &pam, &oli).await;
+    assert_eq!(step(&app, &shop, &pam, "advance", json!({})).await.status, 403);
+    let page = read(&app, &format!("/api/v1/units/{shop}"), &oli).await.body;
+    assert!(page["steps"].as_array().unwrap().contains(&json!({ "step": "advance", "missing": [] })));
+    assert_eq!(step(&app, &shop, &oli, "advance", json!({})).await.status, 204);
+    assert_eq!(at(&app, &shop, &oli).await, ("running".into(), "planning".into()));
+    // Somebody who has not seen that does not go on by mistake.
+    let old = json!({ "step": "advance", "status": "running", "phase": "initiating" });
+    assert_eq!(status(&app, Method::POST, &format!("/api/v1/units/{shop}/steps"), &oli, old).await, 409);
+
+    assert_eq!(step(&app, &shop, &dan, "suspend", json!({})).await.status, 422);
+    assert_eq!(step(&app, &shop, &dan, "suspend", json!({ "note": "no money" })).await.status, 204);
+    assert_eq!(step(&app, &shop, &oli, "advance", json!({})).await.status, 400);
+    assert_eq!(step(&app, &shop, &dan, "resume", json!({})).await.status, 204);
+    let decisions = read(&app, &format!("/api/v1/units/{shop}/decisions"), &pam).await.body;
+    assert_eq!((&decisions[0]["decision"], &decisions[0]["user"]), (&json!("resume"), &json!("dan")));
+    assert_eq!(decisions[1]["note"], "no money");
+
+    // Whoever decided stays in the log without the name, and the portfolio goes without its projects.
+    app.store.delete_user(oli_id).await.unwrap();
+    let page = read(&app, &format!("/api/v1/units/{shop}/documents/business_case"), &pam).await.body;
+    assert_eq!((&page["document"]["approver"], &page["approved_content"]), (&Value::Null, &json!("# Why")));
+    let path = format!("/api/v1/units/{digital}");
+    assert_eq!(status(&app, Method::DELETE, &path, &mia, Value::Null).await, 403);
+    assert_eq!(status(&app, Method::DELETE, &path, &dan, Value::Null).await, 204);
+    assert_eq!(read(&app, &format!("/api/v1/projects/{shop}"), &pam).await.body["parent"], Value::Null);
+    let project = format!("/api/v1/projects/{shop}");
+    assert_eq!(status(&app, Method::DELETE, &project, &admin, Value::Null).await, 204);
+    assert_eq!(status(&app, Method::GET, &format!("/api/v1/units/{shop}"), &admin, Value::Null).await, 404);
+}
+
+#[tokio::test]
+async fn a_document_is_written_and_approved_by_different_roles() {
+    let db = ready().await;
+    let app = app(&db, &[]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let (oli_id, oli) = user(&app, "oli", Role::User).await;
+    let (bea_id, bea) = user(&app, "bea", Role::User).await;
+    let (quinn_id, quinn) = user(&app, "quinn", Role::User).await;
+    let shop = create(&app, "/api/v1/projects", &admin, json!({ "name": "Shop", "teams": [] })).await;
+    for (role, user) in [("po", oli_id), ("bm", bea_id), ("pqa", quinn_id)] {
+        let path = format!("/api/v1/units/{shop}/roles/{role}/{user}");
+        assert_eq!(status(&app, Method::PUT, &path, &admin, Value::Null).await, 204);
+    }
+    let path = format!("/api/v1/units/{shop}/documents/business_case");
+    let decide = format!("{path}/decision");
+    let write = |version: i64, content: &str| json!({ "version": version, "content": content });
+    let decision =
+        |decision: &str, version: i64| json!({ "decision": decision, "version": version, "note": "" });
+
+    assert_eq!(status(&app, Method::PUT, &path, &quinn, write(0, "x")).await, 403);
+    assert_eq!(status(&app, Method::PUT, &path, &bea, write(0, "one")).await, 204);
+    assert_eq!(status(&app, Method::PUT, &path, &bea, write(0, "two")).await, 409);
+    assert_eq!(status(&app, Method::POST, &decide, &oli, decision("approve", 1)).await, 400);
+    assert_eq!(status(&app, Method::POST, &decide, &bea, decision("submit", 1)).await, 204);
+    assert_eq!(status(&app, Method::POST, &decide, &bea, decision("approve", 1)).await, 403);
+    assert_eq!(status(&app, Method::POST, &decide, &oli, decision("return", 1)).await, 422);
+    // A change takes it back, so that nobody approves what they have not read.
+    assert_eq!(status(&app, Method::PUT, &path, &bea, write(1, "two")).await, 204);
+    assert_eq!(status(&app, Method::POST, &decide, &oli, decision("approve", 1)).await, 409);
+    assert_eq!(status(&app, Method::POST, &decide, &bea, decision("submit", 2)).await, 204);
+    assert_eq!(status(&app, Method::POST, &decide, &oli, decision("approve", 2)).await, 204);
+    // The approved text stays while a new one is written.
+    assert_eq!(status(&app, Method::PUT, &path, &bea, write(2, "three")).await, 204);
+    let page = read(&app, &path, &quinn).await.body;
+    assert_eq!((&page["content"], &page["approved_content"]), (&json!("three"), &json!("two")));
+    assert_eq!((&page["document"]["state"], &page["document"]["approver"]), (&json!("draft"), &json!("oli")));
+    assert_eq!((&page["can_write"], &page["can_approve"]), (&json!(false), &json!(false)));
+
+    // What is not needed is waived with a reason, and logs are never approved.
+    let waive = |path: &str| format!("/api/v1/units/{shop}/documents/{path}/decision");
+    let reason = json!({ "decision": "waive", "version": 0, "note": "small project" });
+    let charter = waive("project_charter");
+    assert_eq!(status(&app, Method::POST, &charter, &oli, decision("waive", 0)).await, 422);
+    assert_eq!(status(&app, Method::POST, &charter, &oli, reason.clone()).await, 204);
+    assert_eq!(status(&app, Method::POST, &waive("risk_log"), &oli, reason).await, 403);
+    assert_eq!(status(&app, Method::GET, &waive("nothing"), &oli, Value::Null).await, 405);
+}
+
+#[tokio::test]
+async fn roles_open_boards_and_those_above_only_look() {
+    let db = ready().await;
+    let app = app(&db, &[]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let (gus_id, gus) = user(&app, "gus", Role::User).await;
+    let (atem_id, dev) = user(&app, "dev", Role::User).await;
+    let (lea_id, lea) = user(&app, "lea", Role::User).await;
+    let team = create(&app, "/api/v1/teams", &admin, json!({ "name": "Web" })).await;
+    let member = format!("/api/v1/teams/{team}/members/{lea_id}");
+    send(&app, Method::PUT, &member, &admin, json!({ "role": "lead" })).await;
+    let programme =
+        create(&app, "/api/v1/units", &admin, json!({ "kind": "programme", "name": "Trade" })).await;
+    let set = async |unit: &str, role: &str, user: Uuid| {
+        let path = format!("/api/v1/units/{unit}/roles/{role}/{user}");
+        status(&app, Method::PUT, &path, &admin, Value::Null).await
+    };
+    assert_eq!(set(&programme, "pgo", gus_id).await, 204);
+
+    // A lead proposes a running project; there it is a candidate, and only the programme lets it go again.
+    let shop = create(&app, "/api/v1/projects", &lea, json!({ "name": "Shop", "teams": [team] })).await;
+    assert_eq!(at(&app, &shop, &lea).await.0, "running");
+    let path = format!("/api/v1/projects/{shop}");
+    let to = |parent: Value, version: i64| json!({ "name": "Shop", "teams": [team], "parent_id": parent, "version": version });
+    assert_eq!(status(&app, Method::GET, &path, &gus, Value::Null).await, 404);
+    assert_eq!(status(&app, Method::PUT, &path, &lea, to(json!(programme), 1)).await, 204);
+    assert_eq!(at(&app, &shop, &gus).await.0, "identified");
+    assert_eq!(status(&app, Method::PUT, &path, &lea, to(Value::Null, 2)).await, 403);
+    // A client that does not know programmes leaves it where it is.
+    let old = json!({ "name": "Shop 2", "teams": [team], "version": 2 });
+    assert_eq!(status(&app, Method::PUT, &path, &lea, old).await, 204);
+    assert_eq!(read(&app, &path, &lea).await.body["parent"]["name"], "Trade");
+    // A programme does not go into a project, nor a project into itself.
+    let wrong = json!({ "kind": "programme", "name": "X", "parent_id": shop });
+    assert_eq!(status(&app, Method::POST, "/api/v1/units", &admin, wrong).await, 422);
+    assert_eq!(status(&app, Method::PUT, &path, &admin, to(json!(shop), 3)).await, 422);
+
+    assert_eq!(set(&shop, "atem", atem_id).await, 204);
+    let board = create(&app, &format!("{path}/boards"), &lea, json!({ "name": "One" })).await;
+    create(&app, &format!("{path}/boards"), &lea, json!({ "name": "Two" })).await;
+    let items = format!("/api/v1/boards/{board}/items");
+    let item = json!({ "kind": "task", "title": "x", "lane": "ready", "assignee_id": atem_id });
+    assert_eq!(status(&app, Method::POST, &items, &dev, item.clone()).await, 201);
+    assert_eq!(status(&app, Method::POST, &items, &gus, item).await, 403);
+    let seen = read(&app, &format!("/api/v1/boards/{board}"), &gus).await.body;
+    assert_eq!((&seen["work"], &seen["roles"][0]["role"]), (&json!(false), &json!("atem")));
+
+    // The programme ends after its projects.
+    let overview = read(&app, "/api/v1/units", &gus).await.body;
+    let shown: Vec<_> = overview["units"].as_array().unwrap().iter().map(|unit| &unit["name"]).collect();
+    assert_eq!(json!(shown), json!(["Trade", "Shop 2"]));
+    assert_eq!(overview["create_project_in"], json!([programme]));
+    assert_eq!(overview["units"][1]["open"], 1);
+    assert_eq!(read(&app, "/api/v1/units", &dev).await.body["units"].as_array().unwrap().len(), 1);
+    app.store
+        .write_document(programme.parse().unwrap(), "programme_end_report", 0, "x", gus_id)
+        .await
+        .unwrap();
+    for artefact in ["business_case", "programme_charter", "programme_handbook", "programme_work_plan"] {
+        settle(&app, &programme, artefact, &gus, &gus).await;
+    }
+    for _ in 0..3 {
+        assert_eq!(step(&app, &programme, &gus, "advance", json!({})).await.status, 204);
+    }
+    let end = step(&app, &programme, &gus, "end", json!({})).await;
+    let paths: Vec<_> = end.body["issues"].as_array().unwrap().iter().map(|issue| &issue["path"]).collect();
+    assert_eq!(json!(paths), json!(["programme_end_report", "projects"]));
+}
+
+#[tokio::test]
+async fn a_project_of_an_older_server_gets_its_unit_with_the_first_change() {
+    let db = ready().await;
+    let app = app(&db, &[]);
+    let (admin_id, admin) = user(&app, "ada", Role::Admin).await;
+    let id = Uuid::new_v4();
+    db.execute("INSERT INTO projects (id, name) VALUES ($1, 'Old')", crate::values![id]).await.unwrap();
+    assert_eq!(at(&app, &id.to_string(), &admin).await, ("running".into(), "initiating".into()));
+    let path = format!("/api/v1/units/{id}/roles/po/{admin_id}");
+    assert_eq!(status(&app, Method::PUT, &path, &admin, Value::Null).await, 204);
+    assert_eq!(read(&app, "/api/v1/projects", &admin).await.body.as_array().unwrap().len(), 1);
 }

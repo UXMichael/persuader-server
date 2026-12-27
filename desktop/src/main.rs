@@ -88,6 +88,19 @@ fn open_page(handle: tauri::AppHandle, url: Url, page: String) -> Answered<()> {
     handle.opener().open_url(address.as_str(), None::<&str>).map_err(|error| error.to_string())
 }
 
+/// Opens a link of a document in the browser. Others wrote it, so it must not start another program.
+#[tauri::command]
+fn open_link(handle: tauri::AppHandle, url: Url) -> Answered<()> {
+    if !is_web_page(&url) {
+        return Err("this is no web page".into());
+    }
+    handle.opener().open_url(url.as_str(), None::<&str>).map_err(|error| error.to_string())
+}
+
+fn is_web_page(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+}
+
 #[tauri::command]
 async fn request(url: Url, method: String, path: String, body: Option<Value>) -> Answered<Answer> {
     persuader_client::request(&known(&url)?, &method, &path, body.as_ref()).await.map_err(text)
@@ -121,6 +134,7 @@ fn main() {
             cancel_connect,
             connect,
             forget_server,
+            open_link,
             open_page,
             request,
             servers
@@ -134,7 +148,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::is_app_url;
+    use super::{is_app_url, is_web_page};
 
     #[test]
     fn the_window_shows_only_the_app() {
@@ -145,6 +159,15 @@ mod tests {
             ("http://localhost:8420/", false),
         ] {
             assert_eq!(is_app_url(&url.parse().unwrap()), expected, "{url}");
+        }
+    }
+
+    #[test]
+    fn links_open_only_web_pages() {
+        for (url, expected) in
+            [("https://example.com/a", true), ("file:///etc/passwd", false), ("ms-msdt:/id", false)]
+        {
+            assert_eq!(is_web_page(&url.parse().unwrap()), expected, "{url}");
         }
     }
 }

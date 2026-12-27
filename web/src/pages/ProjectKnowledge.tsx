@@ -1,11 +1,11 @@
 import { Button, Entry, EntryList, Field, Notice, Panel, Typeahead } from "@uxmichael/glut";
 import { useCallback } from "react";
-import { addProjectTopic, listTopics, removeProjectTopic, type Project } from "../api";
+import { addProjectTopic, listTopics, removeProjectTopic, type ProjectWithTopics } from "../api";
 import { navigate, useAction, useFailureText, useLoaded } from "../hooks";
 import { useTexts } from "../i18n";
 
 /** The topics of a project. Only administrators, who may also delete it, choose them. */
-export function ProjectKnowledge({ project, onChanged }: { project: Project; onChanged: () => void }) {
+export function ProjectKnowledge({ project, onChanged }: { project: ProjectWithTopics; onChanged: () => void }) {
   const t = useTexts();
   const word = useFailureText();
   const isAdmin = project.can_delete;

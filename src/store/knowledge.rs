@@ -1,6 +1,6 @@
 //! Topics, their documents and what is needed to search them.
 
-use super::{Store, all, current, found, name_taken, word};
+use super::{ORGANISATION, Store, all, current, found, name_taken, word};
 use crate::{
     db::{self, Row},
     error::ApiResult,
@@ -165,13 +165,20 @@ impl FoundPassage {
 }
 
 impl Store {
-    /// The topics a user may read. This is the only place that decides it.
+    /// The topics a user may read. This is the only place that decides it. The topics of a project are for all who see
+    /// it: its teams, and whoever has a role of PM² in it, its programme, its portfolio or the organisation.
     pub async fn topics(&self, user: Uuid, admin: bool) -> Result<Vec<Topic>> {
         const READABLE: &str = "WHERE t.everyone = $2 OR m.user_id IS NOT NULL OR EXISTS (
                  SELECT 1 FROM project_topics pt JOIN project_teams pe ON pe.project_id = pt.project_id
                  JOIN team_members tm ON tm.team_id = pe.team_id
-                 WHERE pt.topic_id = t.id AND tm.user_id = $1)";
-        let (condition, values) = if admin { ("", values![user]) } else { (READABLE, values![user, true]) };
+                 WHERE pt.topic_id = t.id AND tm.user_id = $1)
+             OR EXISTS (
+                 SELECT 1 FROM project_topics pt LEFT JOIN units p ON p.id = pt.project_id
+                 LEFT JOIN units a ON a.id = p.parent_id
+                 JOIN unit_roles r ON r.unit_id IN (pt.project_id, a.id, a.parent_id, $3)
+                 WHERE pt.topic_id = t.id AND r.user_id = $1)";
+        let (condition, values) =
+            if admin { ("", values![user]) } else { (READABLE, values![user, true, ORGANISATION]) };
         let sql = format!(
             "SELECT t.id, t.topic_key, t.name, t.description, t.language, t.everyone, t.version, t.updated_at,
                  m.can_edit,
