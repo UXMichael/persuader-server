@@ -103,6 +103,8 @@ pub struct LaneCount {
 
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct WorkItem {
+    // `number` is a word of SQL in some databases.
+    #[sqlx(rename = "item_number")]
     pub number: i32,
     pub kind: Kind,
     pub title: String,
@@ -391,12 +393,12 @@ impl Store {
     /// In the order of the lanes they are in.
     pub async fn items(&self, board: Uuid) -> Result<Vec<WorkItem>> {
         Ok(sqlx::query_as(
-            "SELECT i.number, i.kind, i.title, i.description, i.lane, i.assignee_id, a.name AS assignee,
+            "SELECT i.item_number, i.kind, i.title, i.description, i.lane, i.assignee_id, a.name AS assignee,
                  w.name AS author, i.version, i.created_at, i.updated_at,
                  (SELECT count(*) FROM work_item_comments c
-                  WHERE c.board_id = i.board_id AND c.number = i.number) AS comments
+                  WHERE c.board_id = i.board_id AND c.item_number = i.item_number) AS comments
              FROM work_items i LEFT JOIN users a ON a.id = i.assignee_id LEFT JOIN users w ON w.id = i.author_id
-             WHERE i.board_id = $1 ORDER BY i.position, i.number",
+             WHERE i.board_id = $1 ORDER BY i.position, i.item_number",
         )
         .bind(board)
         .fetch_all(&self.pool)
@@ -422,7 +424,7 @@ impl Store {
         .ok_or(ApiError::NotFound)?;
         let position = end_of(&mut transaction, board, lane).await?;
         sqlx::query(
-            "INSERT INTO work_items (board_id, number, kind, title, description, lane, position, assignee_id, author_id)
+            "INSERT INTO work_items (board_id, item_number, kind, title, description, lane, position, assignee_id, author_id)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         )
         .bind(board)
@@ -450,7 +452,7 @@ impl Store {
         let result = sqlx::query(
             "UPDATE work_items SET kind = $4, title = $5, description = $6, assignee_id = $7,
                  version = version + 1, updated_at = now()
-             WHERE board_id = $1 AND number = $2 AND version = $3",
+             WHERE board_id = $1 AND item_number = $2 AND version = $3",
         )
         .bind(board)
         .bind(number)
@@ -485,7 +487,7 @@ impl Store {
         let place: Option<i32> = match before {
             Some(before) => {
                 sqlx::query_scalar(
-                    "SELECT position FROM work_items WHERE board_id = $1 AND number = $2 AND lane = $3",
+                    "SELECT position FROM work_items WHERE board_id = $1 AND item_number = $2 AND lane = $3",
                 )
                 .bind(board)
                 .bind(before)
@@ -513,7 +515,7 @@ impl Store {
         let result = sqlx::query(
             "UPDATE work_items SET position = $4, updated_at = CASE WHEN lane = $3 THEN updated_at ELSE now() END,
                  lane = $3
-             WHERE board_id = $1 AND number = $2",
+             WHERE board_id = $1 AND item_number = $2",
         )
         .bind(board)
         .bind(number)
@@ -527,7 +529,7 @@ impl Store {
     }
 
     pub async fn delete_item(&self, board: Uuid, number: i32) -> ApiResult<()> {
-        let result = sqlx::query("DELETE FROM work_items WHERE board_id = $1 AND number = $2")
+        let result = sqlx::query("DELETE FROM work_items WHERE board_id = $1 AND item_number = $2")
             .bind(board)
             .bind(number)
             .execute(&self.pool)
@@ -539,7 +541,7 @@ impl Store {
         Ok(sqlx::query_as(
             "SELECT c.id, c.author_id, u.name AS author, c.text, c.created_at
              FROM work_item_comments c LEFT JOIN users u ON u.id = c.author_id
-             WHERE c.board_id = $1 AND c.number = $2 ORDER BY c.created_at, c.id",
+             WHERE c.board_id = $1 AND c.item_number = $2 ORDER BY c.created_at, c.id",
         )
         .bind(board)
         .bind(number)
@@ -549,8 +551,8 @@ impl Store {
 
     pub async fn create_comment(&self, board: Uuid, number: i32, author: Uuid, text: &str) -> ApiResult<()> {
         let result = sqlx::query(
-            "INSERT INTO work_item_comments (id, board_id, number, author_id, text)
-             SELECT $1, board_id, number, $4, $5 FROM work_items WHERE board_id = $2 AND number = $3",
+            "INSERT INTO work_item_comments (id, board_id, item_number, author_id, text)
+             SELECT $1, board_id, item_number, $4, $5 FROM work_items WHERE board_id = $2 AND item_number = $3",
         )
         .bind(Uuid::new_v4())
         .bind(board)

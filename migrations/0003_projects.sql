@@ -52,7 +52,7 @@ CREATE INDEX boards_team ON boards (team_id);
 -- Lanes and kinds are those of the crate persuader-boards.
 CREATE TABLE work_items (
     board_id    uuid NOT NULL REFERENCES boards ON DELETE CASCADE,
-    number      integer NOT NULL,
+    item_number integer NOT NULL,
     kind        text NOT NULL CHECK (kind IN ('epic', 'user_story', 'bug', 'task')),
     title       varchar(200) NOT NULL,
     description text NOT NULL,
@@ -65,7 +65,7 @@ CREATE TABLE work_items (
     version     bigint NOT NULL DEFAULT 1,
     created_at  timestamptz NOT NULL DEFAULT now(),
     updated_at  timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (board_id, number)
+    PRIMARY KEY (board_id, item_number)
 );
 CREATE INDEX work_items_assignee ON work_items (assignee_id);
 CREATE INDEX work_items_author ON work_items (author_id);
@@ -73,11 +73,11 @@ CREATE INDEX work_items_author ON work_items (author_id);
 CREATE TABLE work_item_comments (
     id         uuid PRIMARY KEY,
     board_id   uuid NOT NULL,
-    number     integer NOT NULL,
+    item_number integer NOT NULL,
     author_id  uuid REFERENCES users,
     text       text NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
-    FOREIGN KEY (board_id, number) REFERENCES work_items ON DELETE CASCADE
+    FOREIGN KEY (board_id, item_number) REFERENCES work_items ON DELETE CASCADE
 );
-CREATE INDEX work_item_comments_item ON work_item_comments (board_id, number);
+CREATE INDEX work_item_comments_item ON work_item_comments (board_id, item_number);
 CREATE INDEX work_item_comments_author ON work_item_comments (author_id);
