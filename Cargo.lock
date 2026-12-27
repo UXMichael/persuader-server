@@ -6844,6 +6844,7 @@ dependencies = [
  "clap",
  "dotenvy",
  "flate2",
+ "futures-util",
  "hostname",
  "jsonschema",
  "mime_guess",
