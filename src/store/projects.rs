@@ -484,19 +484,18 @@ impl Store {
             .bind(board)
             .execute(&mut *transaction)
             .await?;
-        let place: Option<i32> = match before {
-            Some(before) => {
-                sqlx::query_scalar(
+        let place: Option<i32> =
+            match before {
+                Some(before) => sqlx::query_scalar(
                     "SELECT position FROM work_items WHERE board_id = $1 AND item_number = $2 AND lane = $3",
                 )
                 .bind(board)
                 .bind(before)
                 .bind(lane)
                 .fetch_optional(&mut *transaction)
-                .await?
-            }
-            None => None,
-        };
+                .await?,
+                None => None,
+            };
         let position = match place {
             Some(place) => {
                 sqlx::query(

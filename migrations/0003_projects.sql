@@ -71,12 +71,12 @@ CREATE INDEX work_items_assignee ON work_items (assignee_id);
 CREATE INDEX work_items_author ON work_items (author_id);
 
 CREATE TABLE work_item_comments (
-    id         uuid PRIMARY KEY,
-    board_id   uuid NOT NULL,
+    id          uuid PRIMARY KEY,
+    board_id    uuid NOT NULL,
     item_number integer NOT NULL,
-    author_id  uuid REFERENCES users,
-    text       text NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
+    author_id   uuid REFERENCES users,
+    text        text NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now(),
     FOREIGN KEY (board_id, item_number) REFERENCES work_items ON DELETE CASCADE
 );
 CREATE INDEX work_item_comments_item ON work_item_comments (board_id, item_number);

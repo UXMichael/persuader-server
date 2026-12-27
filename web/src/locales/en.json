@@ -130,21 +130,12 @@
   "editor": {
     "edit": "Edit “{{name}}”",
     "subtitle": "The settings are a part of persuader's config file.",
-    "template": "Template",
     "name": "Name",
     "description": "Description",
     "config": "Settings (JSON)",
     "configHint": "Checked against persuader's config schema. No API keys or other secrets: name environment variables instead.",
     "noJson": "This is no valid JSON: {{reason}}",
     "save": "Save"
-  },
-  "template": {
-    "empty": { "name": "Empty", "description": "" },
-    "planning": { "name": "Project planning", "description": "Answers and plans without editing files." },
-    "development": {
-      "name": "Software development",
-      "description": "Edits files and works with GitHub and GitLab through MCP."
-    }
   },
   "teams": {
     "title": "Teams",
