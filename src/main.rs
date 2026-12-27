@@ -8,12 +8,14 @@ mod auth;
 mod config;
 mod db;
 mod error;
+mod pm2;
 mod profiles;
 mod projects;
 mod secret;
 mod store;
 #[cfg(test)]
 mod tests;
+mod units;
 
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -131,6 +133,7 @@ fn router(app: App) -> Router {
     let header = |name, value| SetResponseHeaderLayer::overriding(name, HeaderValue::from_static(value));
     let dynamic = api::router()
         .merge(projects::router())
+        .merge(units::router())
         .merge(auth::router())
         .layer(header(header::CACHE_CONTROL, "no-store"));
     Router::new()

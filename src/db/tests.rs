@@ -237,11 +237,18 @@ async fn a_database_of_a_version_before_0_5_is_taken_over() {
     db.execute("CREATE TABLE _sqlx_migrations (version {long}, success {bool})", vec![]).await.unwrap();
     db.execute("INSERT INTO _sqlx_migrations VALUES (1, true), (3, false)", vec![]).await.unwrap();
     let status = migrate::status(&db).await.unwrap();
-    assert_eq!((status.current(), status.pending), (1, vec!["projects"]));
+    assert_eq!((status.current(), status.pending), (1, vec!["projects", "pm2"]));
     db.execute("UPDATE _sqlx_migrations SET success = true", vec![]).await.unwrap();
-    assert!(migrate::status(&db).await.unwrap().pending.is_empty());
-    // Its tables are there already, so nothing is created.
+    assert_eq!(migrate::status(&db).await.unwrap().pending, vec!["pm2"]);
+    // Its tables are there already, so only what is new is created.
+    for table in ["users (id {uuid} PRIMARY KEY)", "projects (id {uuid} PRIMARY KEY)"] {
+        db.execute(&format!("CREATE TABLE {table}"), vec![]).await.unwrap();
+    }
+    db.execute("INSERT INTO projects VALUES ($1)", crate::values![uuid::Uuid::new_v4()]).await.unwrap();
     migrate::run(&db).await.unwrap();
     let status = migrate::status(&db).await.unwrap();
-    assert_eq!((status.current(), status.pending.len()), (3, 0));
+    assert_eq!((status.current(), status.pending.len()), (migrate::latest(), 0));
+    // A project that was there is a running one below the organisation.
+    let running = "SELECT COUNT(*) AS n FROM units WHERE kind = 'project' AND status = 'running'";
+    assert_eq!(db.query_one(running, vec![]).await.unwrap().unwrap().get::<i64>("n").unwrap(), 1);
 }
