@@ -96,11 +96,12 @@ impl Index {
         spawn_blocking(move || {
             let mut hits = Vec::new();
             for collection in collections {
-                for found in collection.search(&vector, limit)? {
+                // Without words: `words.rs` ranks by those, in the shared database.
+                for found in collection.search(&vector, &[], limit, None)? {
                     hits.push(Hit {
                         document: Uuid::parse_str(&found.path)?,
                         number: i32::try_from(found.passage.line)?,
-                        score: found.score,
+                        score: found.similarity,
                     });
                 }
             }
