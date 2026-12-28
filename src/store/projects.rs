@@ -2,7 +2,7 @@
 
 use super::{State, Store, all, found, name_taken, units, word};
 use crate::{
-    db::{self, Row, Transaction},
+    db::{self, Row, ToValue, Transaction},
     error::{ApiError, ApiResult},
     pm2::{Status, UnitKind},
     values,
@@ -91,7 +91,10 @@ pub struct Board {
     pub project_id: Uuid,
     pub name: String,
     pub team_id: Option<Uuid>,
+    /// Counts the changes of name and team.
     pub version: i64,
+    /// Counts all changes, also those of the work items and their comments.
+    pub revision: i64,
 }
 
 /// How many work items of a board are in a lane.
@@ -198,6 +201,7 @@ impl Board {
             name: row.get("name")?,
             team_id: row.get("team_id")?,
             version: row.get("version")?,
+            revision: row.get("revision")?,
         })
     }
 }
@@ -283,9 +287,14 @@ impl Store {
 
     pub async fn delete_team(&self, id: Uuid) -> ApiResult<()> {
         let mut transaction = self.db.begin().await?;
-        transaction.execute("UPDATE boards SET team_id = NULL WHERE team_id = $1", values![id]).await?;
+        transaction
+            .execute(
+                "UPDATE boards SET team_id = NULL, revision = revision + 1 WHERE team_id = $1",
+                values![id],
+            )
+            .await?;
         found(transaction.execute("DELETE FROM teams WHERE id = $1", values![id]).await?)?;
-        transaction.commit().await?;
+        self.commit_boards(transaction).await?;
         Ok(())
     }
 
@@ -387,7 +396,10 @@ impl Store {
         if let Some((parent, status)) = place {
             units::put_in_place(&mut transaction, id, parent, status).await?;
         }
-        transaction.commit().await?;
+        // They show the name and the people of the project.
+        const SEEN: &str = "UPDATE boards SET revision = revision + 1 WHERE project_id = $1";
+        transaction.execute(SEEN, values![id]).await?;
+        self.commit_boards(transaction).await?;
         Ok(())
     }
 
@@ -395,7 +407,7 @@ impl Store {
         let mut transaction = self.db.begin().await?;
         found(transaction.execute("DELETE FROM projects WHERE id = $1", values![id]).await?)?;
         transaction.execute("DELETE FROM units WHERE id = $1", values![id]).await?;
-        transaction.commit().await?;
+        self.commit_boards(transaction).await?;
         Ok(())
     }
 
@@ -403,7 +415,7 @@ impl Store {
 
     pub async fn boards(&self) -> Result<Vec<Board>> {
         const SQL: &str =
-            "SELECT id, project_id, name, team_id, version FROM boards ORDER BY lower(name), id";
+            "SELECT id, project_id, name, team_id, version, revision FROM boards ORDER BY lower(name), id";
         all(self.db.query(SQL, vec![]).await?, Board::read)
     }
 
@@ -413,7 +425,7 @@ impl Store {
     }
 
     pub async fn board(&self, id: Uuid) -> Result<Option<Board>> {
-        const SQL: &str = "SELECT id, project_id, name, team_id, version FROM boards WHERE id = $1";
+        const SQL: &str = "SELECT id, project_id, name, team_id, version, revision FROM boards WHERE id = $1";
         let row = self.db.query_one(SQL, values![id]).await?;
         Ok(row.as_ref().map(Board::read).transpose()?)
     }
@@ -432,14 +444,40 @@ impl Store {
         name: &str,
         team: Option<Uuid>,
     ) -> ApiResult<()> {
-        const SQL: &str = "UPDATE boards SET name = $3, team_id = $4, version = version + 1
+        const SQL: &str = "UPDATE boards SET name = $3, team_id = $4, version = version + 1,
+                               revision = revision + 1
                            WHERE id = $1 AND version = $2";
         let changed = self.db.execute(SQL, values![id, version, name, team]).await;
-        current(changed.map_err(name_taken)?)
+        current(changed.map_err(name_taken)?)?;
+        self.boards_changed.notify_one();
+        Ok(())
     }
 
     pub async fn delete_board(&self, id: Uuid) -> ApiResult<()> {
-        found(self.db.execute("DELETE FROM boards WHERE id = $1", values![id]).await?)
+        found(self.db.execute("DELETE FROM boards WHERE id = $1", values![id]).await?)?;
+        self.boards_changed.notify_one();
+        Ok(())
+    }
+
+    /// How often each of these boards was changed. Boards that do not exist are missing.
+    pub async fn revisions(&self, boards: &[Uuid]) -> Result<HashMap<Uuid, i64>> {
+        let mut revisions = HashMap::new();
+        // Databases limit the number of parameters.
+        for boards in boards.chunks(500) {
+            let places: Vec<_> = (1..=boards.len()).map(|place| format!("${place}")).collect();
+            let sql = format!("SELECT id, revision FROM boards WHERE id IN ({})", places.join(", "));
+            for row in self.db.query(&sql, boards.iter().map(ToValue::to_value).collect()).await? {
+                revisions.insert(row.get("id")?, row.get("revision")?);
+            }
+        }
+        Ok(revisions)
+    }
+
+    /// Commits a change of boards and lets this server tell its clients at once; the others look by themselves.
+    async fn commit_boards(&self, transaction: Transaction) -> db::Result<()> {
+        transaction.commit().await?;
+        self.boards_changed.notify_one();
+        Ok(())
     }
 
     // Work items
@@ -466,7 +504,8 @@ impl Store {
     ) -> ApiResult<i64> {
         let mut transaction = self.db.begin().await?;
         // It locks the board, so that two new items get different numbers and places.
-        const COUNT: &str = "UPDATE boards SET last_item = last_item + 1 WHERE id = $1";
+        const COUNT: &str =
+            "UPDATE boards SET last_item = last_item + 1, revision = revision + 1 WHERE id = $1";
         found(transaction.execute(COUNT, values![board]).await?)?;
         let row = transaction.query_one("SELECT last_item FROM boards WHERE id = $1", values![board]).await?;
         let number: i64 = row.ok_or(ApiError::NotFound)?.get("last_item")?;
@@ -480,7 +519,7 @@ impl Store {
                 values![board, number, kind, title, description, lane, position, assignee_id, author],
             )
             .await?;
-        transaction.commit().await?;
+        self.commit_boards(transaction).await?;
         Ok(number)
     }
 
@@ -496,7 +535,11 @@ impl Store {
                            WHERE board_id = $1 AND item_number = $2 AND version = $3";
         let ItemDraft { kind, title, description, assignee_id } = draft;
         let values = values![board, number, version, kind, title, description, assignee_id];
-        current(self.db.execute(SQL, values).await?)
+        let mut transaction = self.db.begin().await?;
+        touch(&mut transaction, board).await?;
+        current(transaction.execute(SQL, values).await?)?;
+        self.commit_boards(transaction).await?;
+        Ok(())
     }
 
     /// Moves an item in front of `before`. When that has left the lane meanwhile, or without it, the item
@@ -512,9 +555,8 @@ impl Store {
             return Ok(());
         }
         let mut transaction = self.db.begin().await?;
-        // Changes nothing, but locks the board: places are given one after the other.
-        const LOCK: &str = "UPDATE boards SET last_item = last_item WHERE id = $1";
-        transaction.execute(LOCK, values![board]).await?;
+        // It also locks the board: places are given one after the other.
+        touch(&mut transaction, board).await?;
         let place: Option<i64> = match before {
             Some(before) => {
                 const SQL: &str =
@@ -539,13 +581,17 @@ impl Store {
                  lane = $3
              WHERE board_id = $1 AND item_number = $2";
         found(transaction.execute(SQL, values![board, number, lane, position]).await?)?;
-        transaction.commit().await?;
+        self.commit_boards(transaction).await?;
         Ok(())
     }
 
     pub async fn delete_item(&self, board: Uuid, number: i64) -> ApiResult<()> {
         const SQL: &str = "DELETE FROM work_items WHERE board_id = $1 AND item_number = $2";
-        found(self.db.execute(SQL, values![board, number]).await?)
+        let mut transaction = self.db.begin().await?;
+        touch(&mut transaction, board).await?;
+        found(transaction.execute(SQL, values![board, number]).await?)?;
+        self.commit_boards(transaction).await?;
+        Ok(())
     }
 
     pub async fn comments(&self, board: Uuid, number: i64) -> Result<Vec<Comment>> {
@@ -559,8 +605,19 @@ impl Store {
         const SQL: &str =
             "INSERT INTO work_item_comments (id, board_id, item_number, author_id, text)
              SELECT $1, board_id, item_number, $4, $5 FROM work_items WHERE board_id = $2 AND item_number = $3";
-        found(self.db.execute(SQL, values![Uuid::new_v4(), board, number, author, text]).await?)
+        let mut transaction = self.db.begin().await?;
+        touch(&mut transaction, board).await?;
+        found(transaction.execute(SQL, values![Uuid::new_v4(), board, number, author, text]).await?)?;
+        self.commit_boards(transaction).await?;
+        Ok(())
     }
+}
+
+/// Counts a change of a board. Always first in a transaction: whoever waits for the board then holds nothing that
+/// others need.
+async fn touch(transaction: &mut Transaction, board: Uuid) -> db::Result<()> {
+    const SQL: &str = "UPDATE boards SET revision = revision + 1 WHERE id = $1";
+    transaction.execute(SQL, values![board]).await.map(drop)
 }
 
 /// What a deleted user wrote stays, without the name.

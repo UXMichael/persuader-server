@@ -521,6 +521,11 @@ async fn open_board(app: &App, caller: &Caller, id: Uuid) -> ApiResult<(Board, O
     Ok((board, project))
 }
 
+/// How often a board was changed that the caller may see.
+pub async fn board_revision(app: &App, caller: &Caller, id: Uuid) -> ApiResult<i64> {
+    Ok(open_board(app, caller, id).await?.0.revision)
+}
+
 /// A board whose work items the caller may change.
 async fn work_board(app: &App, caller: &Caller, id: Uuid) -> ApiResult<OpenProject> {
     let (_, open) = open_board(app, caller, id).await?;

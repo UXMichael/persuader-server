@@ -5,13 +5,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use anyhow::{Context, Result};
-use persuader_client::{Answer, Server, Servers, login, server_url};
+use persuader_client::{Answer, LiveConnections, Server, Servers, login, server_url};
 use serde_json::Value;
 use std::{
     path::PathBuf,
     sync::{Mutex, PoisonError},
 };
-use tauri::{State, Url};
+use tauri::{State, Url, ipc::Channel};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Notify;
 
@@ -112,6 +112,28 @@ async fn request(url: Url, method: String, path: String, body: Option<Value>) ->
     persuader_client::request(&known(&url)?, &method, &path, body.as_ref()).await.map_err(text)
 }
 
+/// Keeps a connection on which a known server tells what has changed, until it ends or `close_live`. The window
+/// gives it a new name.
+#[tauri::command]
+async fn open_live(
+    connections: State<'_, LiveConnections>,
+    url: Url,
+    name: String,
+    texts: Channel<String>,
+) -> Answered<()> {
+    connections.run(&name, &known(&url)?, |text| texts.send(text).is_ok()).await.map_err(text)
+}
+
+#[tauri::command]
+fn send_live(connections: State<'_, LiveConnections>, name: String, text: String) {
+    connections.send(&name, text);
+}
+
+#[tauri::command]
+fn close_live(connections: State<'_, LiveConnections>, name: String) {
+    connections.close(&name);
+}
+
 fn known(url: &Url) -> Answered<Server> {
     let servers = servers_file().and_then(|path| Servers::load(&path)).map_err(text)?;
     servers.find(url).cloned().ok_or_else(|| format!("{url} is no known server"))
@@ -136,13 +158,17 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(stay_in_app())
         .manage(App::default())
+        .manage(LiveConnections::default())
         .invoke_handler(tauri::generate_handler![
             cancel_connect,
+            close_live,
             connect,
             forget_server,
+            open_live,
             open_link,
             open_page,
             request,
+            send_live,
             servers
         ])
         .run(tauri::generate_context!());

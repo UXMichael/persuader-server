@@ -10,6 +10,7 @@ import {
   getMe,
   isDesktop,
   openLink,
+  live,
   projectsApi,
   signOut,
   type Info,
@@ -182,7 +183,7 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
 
   const projectArea = areaOf(address.pathname);
   const projects = useMemo<ProjectsContext>(
-    () => ({ api: projectsApi, me, language: language, navigate, openLink, projectExtra }),
+    () => ({ api: projectsApi, live, me, language: language, navigate, openLink, projectExtra }),
     [me, language],
   );
 

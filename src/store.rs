@@ -22,6 +22,8 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 const WEB_SESSION: Duration = Duration::days(7);
@@ -247,11 +249,18 @@ pub enum Linked {
 #[derive(Clone)]
 pub struct Store {
     db: Db,
+    /// Wakes `live` after a change of a board.
+    boards_changed: Arc<Notify>,
 }
 
 impl Store {
     pub fn new(db: Db) -> Self {
-        Self { db }
+        Self { db, boards_changed: Arc::default() }
+    }
+
+    /// Waits until a board is changed through this store.
+    pub async fn boards_changed(&self) {
+        self.boards_changed.notified().await;
     }
 
     pub fn db(&self) -> &Db {
@@ -467,6 +476,14 @@ impl Store {
                 .await?;
         }
         Ok(Some((session, User::read(&row)?)))
+    }
+
+    /// Whose session it is, as long as it has not ended.
+    pub async fn user_of_session(&self, session: Uuid) -> Result<Option<User>> {
+        const SQL: &str = "SELECT u.id, u.name, u.email, u.role, u.state, u.created_at, u.last_login_at
+             FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = $1 AND s.expires_at > {now}";
+        let row = self.db.query_one(SQL, values![session]).await?;
+        Ok(row.as_ref().map(User::read).transpose()?)
     }
 
     pub async fn sessions(&self, user: Uuid) -> Result<Vec<Session>> {

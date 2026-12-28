@@ -15,7 +15,7 @@ export default defineConfig({
     port: 5180,
     strictPort: true,
     fs: { allow: [".."] },
-    proxy: { "/api": server, "/auth": server },
+    proxy: { "/api": { target: server, ws: true }, "/auth": server },
   },
   test: { environment: "jsdom" },
 });

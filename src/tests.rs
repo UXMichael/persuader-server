@@ -16,9 +16,10 @@ use axum::{
     http::{HeaderMap, Method, Request, StatusCode, header},
     routing::{get, post},
 };
-use persuader_client::DeviceKey;
+use persuader_client::{DeviceKey, LiveConnections, Server};
 use serde_json::{Value, json};
-
+use std::{sync::Arc, time::Duration};
+use tokio::sync::mpsc;
 use tower::ServiceExt;
 use url::Url;
 use uuid::Uuid;
@@ -243,6 +244,8 @@ async fn served(db: &Db, arguments: &[&str]) -> (App, Url) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let app = app(db, &[&["--public-url", &url], arguments].concat());
+    let (live, store) = (app.live.clone(), app.store.clone());
+    tokio::spawn(async move { live.run(&store).await });
     let router = router(app.clone());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     (app, Url::parse(&url).unwrap())
@@ -943,6 +946,107 @@ async fn items_created_at_the_same_time_get_their_own_numbers() {
     }
     numbers.sort();
     assert_eq!(numbers, (1..=8).collect::<Vec<_>>());
+}
+
+/// A live connection of a tool, and what it hears except for `alive`.
+fn hear(server: Server) -> (Arc<LiveConnections>, mpsc::UnboundedReceiver<Value>) {
+    let connections = Arc::new(LiveConnections::default());
+    let (sender, news) = mpsc::unbounded_channel();
+    let open = connections.clone();
+    tokio::spawn(async move {
+        let receive = |text: String| sender.send(serde_json::from_str(&text).unwrap()).is_ok();
+        open.run("test", &server, receive).await
+    });
+    (connections, news)
+}
+
+async fn next(news: &mut mpsc::UnboundedReceiver<Value>) -> Option<Value> {
+    let within = Duration::from_secs(10);
+    tokio::time::timeout(within, news.recv()).await.expect("the client hears nothing")
+}
+
+#[tokio::test]
+async fn clients_of_all_servers_hear_of_changes_at_once() {
+    let db = ready().await;
+    // Two servers with one database. The second one accepts only tokens with a key.
+    let (app, url) = served(&db, &[]).await;
+    let (other, other_url) = served(&db, &["--device-keys", "true"]).await;
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let (bob_id, bob) = user(&app, "bob", Role::User).await;
+    let team = create(&app, "/api/v1/teams", &admin, json!({ "name": "Web" })).await;
+    let member = format!("/api/v1/teams/{team}/members/{bob_id}");
+    send(&app, Method::PUT, &member, &admin, json!({ "role": "member" })).await;
+    let new = json!({ "name": "Shop", "teams": [team] });
+    let project = create(&app, "/api/v1/projects", &admin, new).await;
+    let boards = format!("/api/v1/projects/{project}/boards");
+    let board = create(&app, &boards, &admin, json!({ "name": "Sprint" })).await;
+    let path = format!("/api/v1/boards/{board}");
+
+    let (near, mut near_news) = hear(connect(&app, &url, &bob).await);
+    let (far, mut far_news) = hear(connect(&other, &other_url, &bob).await);
+    let hidden = Uuid::new_v4().to_string();
+    for (connection, news) in [(&near, &mut near_news), (&far, &mut far_news)] {
+        assert_eq!(next(news).await, Some(json!({ "type": "alive" })));
+        connection.send("test", json!({ "type": "watch", "boards": [board] }).to_string());
+        assert_eq!(next(news).await, Some(json!({ "type": "board", "id": board, "revision": 1 })));
+    }
+
+    let items = format!("{path}/items");
+    let first = format!("{items}/1");
+    let item = json!({ "kind": "task", "title": "one", "lane": "ready" });
+    let changed = json!({ "kind": "bug", "title": "one", "version": 1 });
+    let settings = json!({ "name": "Sprint 1", "version": 1 });
+    let changes = [
+        (Method::POST, items.clone(), item),
+        (Method::PUT, first.clone(), changed.clone()),
+        (Method::POST, format!("{first}/move"), json!({ "lane": "done" })),
+        (Method::POST, format!("{first}/comments"), json!({ "text": "hi" })),
+        (Method::DELETE, first.clone(), Value::Null),
+        (Method::PUT, path.clone(), settings),
+    ];
+    for (revision, (method, path, body)) in (2..).zip(changes) {
+        assert!(send(&app, method, &path, &admin, body).await.status.is_success(), "{path}");
+        for news in [&mut near_news, &mut far_news] {
+            let expected = json!({ "type": "board", "id": board, "revision": revision });
+            assert_eq!(next(news).await, Some(expected), "{path}");
+        }
+    }
+    // What was refused is no change.
+    assert_eq!(status(&app, Method::PUT, &first, &admin, changed).await, 404);
+    assert_eq!(read(&app, &path, &bob).await.body["revision"], 7);
+
+    near.send("test", json!({ "type": "watch", "boards": [hidden] }).to_string());
+    assert_eq!(next(&mut near_news).await, Some(json!({ "type": "gone", "id": hidden })));
+    send(&app, Method::DELETE, &path, &admin, Value::Null).await;
+    assert_eq!(next(&mut far_news).await, Some(json!({ "type": "gone", "id": board })));
+    // It does not watch the board any more, and hears nothing after the end.
+    near.close("test");
+    assert_eq!(next(&mut near_news).await, None);
+}
+
+#[tokio::test]
+async fn only_pages_of_the_server_get_a_live_connection_with_the_cookie() {
+    let db = ready().await;
+    let (app, url) = served(&db, &[]).await;
+    let (_, bob) = user(&app, "bob", Role::User).await;
+    let status = async |cookie: &str, origin: Option<&str>| {
+        let mut request = reqwest::Client::new()
+            .get(url.join("/api/v1/live").unwrap())
+            .header(header::COOKIE, cookie)
+            .header(header::CONNECTION, "Upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header(header::SEC_WEBSOCKET_VERSION, "13")
+            .header(header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==");
+        if let Some(origin) = origin {
+            request = request.header(header::ORIGIN, origin);
+        }
+        request.send().await.unwrap().status().as_u16()
+    };
+    let own = url.origin().ascii_serialization();
+    assert_eq!(status(&bob, Some(&own)).await, 101);
+    assert_eq!(status(&bob, Some("https://evil.example")).await, 403);
+    assert_eq!(status(&bob, None).await, 403);
+    assert_eq!(status("", Some(&own)).await, 401);
 }
 
 const EXTENSIONS: &str = "/api/v1/extensions";
