@@ -90,6 +90,11 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   change.
 - Interface: use Glut. A new component that is useful elsewhere goes into `packages/glut` of persuader-workbench,
   with stories. Texts are only in `web/src/locales/`, in both languages.
+- The skill `modern-web-guidance` (`.claude/skills/`, by Google Chrome) helps with HTML, CSS and browser APIs. Glut and
+  the rules here come first: what it suggests becomes part of a Glut component with its tokens, without new
+  dependencies or polyfills. The pages run in WebView2, WKWebView and WebKitGTK of the desktop app and in any browser, so
+  use what is not "Baseline Widely available" only with a fallback. Never edit its files; `npx skills update -p` updates
+  them. `.mwgrc` keeps its telemetry off, which would send the search words to Google.
 - The pages for portfolios, projects, teams and boards belong to `packages/projects` of persuader-workbench, which
   shows them, too. Change its `api.ts` together with the interface here, and keep the interface compatible: a
   workbench can be older or newer than the server.
