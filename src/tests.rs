@@ -947,13 +947,21 @@ async fn items_created_at_the_same_time_get_their_own_numbers() {
 
 const EXTENSIONS: &str = "/api/v1/extensions";
 
-/// The files of an extension `kit` with one command.
+/// The files of an extension `kit` with one command and a hook that is no text.
 fn kit(version: &str, command: &str) -> Value {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    let manifest =
-        json!({ "name": "kit", "version": version, "mcp_servers": { "db": { "command": "node" } } });
-    let file = |path: &str, text: &str| json!({ "path": path, "content": STANDARD.encode(text) });
-    json!([file("extension.json", &manifest.to_string()), file(&format!("commands/{command}.md"), "Go.")])
+    let manifest = json!({
+        "name": "kit",
+        "version": version,
+        "mcp_servers": { "db": { "command": "node" } },
+        "hooks": { "before_tool": [{ "wasm": "guard.wasm" }] },
+    });
+    let file = |path: &str, bytes: &[u8]| json!({ "path": path, "content": STANDARD.encode(bytes) });
+    json!([
+        file("extension.json", manifest.to_string().as_bytes()),
+        file(&format!("commands/{command}.md"), b"Go."),
+        file("guard.wasm", b"\0asm\x0d\0\xff\xfe"),
+    ])
 }
 
 #[tokio::test]
@@ -974,6 +982,7 @@ async fn extensions_reach_those_they_are_offered_to_as_they_were_uploaded() {
     assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
     assert_eq!(made.body["contents"]["commands"], json!(["go"]));
     assert_eq!(made.body["contents"]["mcp_servers"]["db"]["command"], "node");
+    assert_eq!(made.body["contents"]["hooks"]["before_tool"][0]["wasm"], "guard.wasm");
     assert!(made.body["contents"].get("dir").is_none());
     let taken = send(&app, Method::POST, EXTENSIONS, &admin, new).await;
     assert_eq!((taken.status, &taken.body["error"]), (StatusCode::CONFLICT, &json!("name_taken")));
