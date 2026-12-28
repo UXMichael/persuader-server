@@ -100,7 +100,8 @@ of persuader, with its `extension.json`, up to 20 MB. At first only administrato
 all users or the members of chosen teams. "New version" replaces the files, older ones are not kept. `.git` is left out.
 
 The server reads the files to show what an extension contains and never runs any of them. A tool asks its user before
-anything in an extension works, also after an update. The persuader tools cannot install from a server yet; in Rust,
+anything in an extension works, also after an update. persuader 0.16.0 (`/extensions offered`) and the workbench 0.14.0
+(page "Extensions") install from a server that the user is signed in to. For other tools in Rust,
 `persuader_client::extensions` lists what is offered and loads the files:
 
 | Request | Answer |
