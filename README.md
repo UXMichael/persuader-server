@@ -217,6 +217,11 @@ curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
 
 `GET /api/v1/knowledge` lists the topics of the user. In Rust, `persuader_client::knowledge` has both.
 
+`persuader_client::sync` keeps a folder of documents of a persuader tool equal to a topic. New documents of the server
+come by themselves; what a user changes goes up only when they choose it. An upload names the document it replaces
+(`POST /api/v1/knowledge/topics/<key>/documents?replaces=<id>`, or `none` for a new one) and is refused with `outdated`
+when somebody else was faster. Whoever loses the right to read a topic gets nothing new, but keeps the copies.
+
 The search ranks by keywords. With an embedding model behind an OpenAI-compatible interface it also ranks by meaning:
 
 ```

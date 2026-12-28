@@ -10,6 +10,7 @@ pub mod knowledge;
 mod live;
 mod login;
 mod servers;
+pub mod sync;
 
 pub use key::DeviceKey;
 pub use live::LiveConnections;
@@ -121,8 +122,7 @@ async fn send(server: &Server, request: RequestBuilder) -> Result<Response> {
     response.with_context(|| format!("could not reach {}", server.url))
 }
 
-/// Sends a request to the interface of a server; `path` starts with `/api/v1/`.
-pub async fn request(server: &Server, method: &str, path: &str, body: Option<&Value>) -> Result<Answer> {
+async fn send_request(server: &Server, method: &str, path: &str, body: Option<&Value>) -> Result<Response> {
     // The address may come from a file that an earlier version has written.
     server_url(server.url.as_str())?;
     let url = server.url.join(path)?;
@@ -135,7 +135,12 @@ pub async fn request(server: &Server, method: &str, path: &str, body: Option<&Va
     if let Some(body) = body {
         request = request.json(body);
     }
-    let response = send(server, request).await?;
+    send(server, request).await
+}
+
+/// Sends a request to the interface of a server; `path` starts with `/api/v1/`.
+pub async fn request(server: &Server, method: &str, path: &str, body: Option<&Value>) -> Result<Answer> {
+    let response = send_request(server, method, path, body).await?;
     let status = response.status().as_u16();
     let text = response.text().await?;
     let body = if text.is_empty() {

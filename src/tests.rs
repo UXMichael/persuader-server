@@ -16,7 +16,10 @@ use axum::{
     http::{HeaderMap, Method, Request, StatusCode, header},
     routing::{get, post},
 };
-use persuader_client::{DeviceKey, LiveConnections, Server};
+use persuader_client::{
+    DeviceKey, LiveConnections, Server,
+    sync::{Choice, Connections},
+};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::mpsc;
@@ -702,6 +705,175 @@ async fn the_teams_of_a_project_read_its_topics() {
     assert_eq!(upload(&app, &lea, &tax, "x.md", "x").await.status, StatusCode::FORBIDDEN);
     assert_eq!(status(&app, Method::DELETE, &link, &admin, Value::Null).await, 204);
     assert_eq!(status(&app, Method::GET, &documents, &lea, Value::Null).await, 404);
+}
+
+#[tokio::test]
+async fn an_upload_replaces_only_the_document_it_names() {
+    let db = ready().await;
+    let app = app(&db, &[]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let tax = new_topic(&app, &admin, "Tax", false).await;
+    let put = async |replaces: &str| {
+        let path = format!("{TOPICS}/{tax}/documents?replaces={replaces}");
+        send(&app, Method::POST, &path, &admin, json!({ "name": "vat.md", "content": "eA==" })).await
+    };
+    let first = put("none").await.body["id"].as_str().unwrap().to_owned();
+    assert_eq!(put("none").await.body["error"], "outdated");
+    let second = put(&first).await.body["id"].as_str().unwrap().to_owned();
+    assert_eq!(put(&first).await.body["error"], "outdated");
+    assert_eq!(put("x").await.body["issues"][0]["path"], "replaces");
+    // A refused upload leaves everything as it is.
+    let documents = read(&app, &format!("{TOPICS}/{tax}/documents"), &admin).await.body;
+    assert_eq!((documents.as_array().unwrap().len(), &documents[0]["id"]), (1, &json!(second)));
+}
+
+/// A tool of a user with a documents directory.
+struct Tool {
+    server: Server,
+    dir: tempfile::TempDir,
+    connections: Connections,
+}
+
+impl Tool {
+    async fn new(app: &App, url: &Url, cookie: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let connections = Connections::new(&dir.path().join("docs"), &dir.path().join("state"));
+        Self { server: connect(app, url, cookie).await, dir, connections }
+    }
+
+    fn path(&self, name: &str) -> std::path::PathBuf {
+        self.dir.path().join("docs/tax").join(name)
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        std::fs::create_dir_all(self.path(name).parent().unwrap()).unwrap();
+        std::fs::write(self.path(name), text).unwrap();
+    }
+
+    fn text(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.path(name)).ok()
+    }
+
+    async fn sync(&self, choices: &[(&str, Choice)]) -> Value {
+        let choices = choices.iter().map(|(name, choice)| ((*name).to_owned(), *choice)).collect();
+        json!(self.connections.sync(&self.server, "tax", &choices).await.unwrap())
+    }
+}
+
+#[tokio::test]
+async fn an_area_of_a_tool_follows_its_topic() {
+    let db = ready().await;
+    let (app, url) = served(&db, &[]).await;
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let (_, bob) = user(&app, "bob", Role::User).await;
+    let tax = new_topic(&app, &admin, "Tax", true).await;
+    upload(&app, &admin, &tax, "eu/vat.md", "19 %").await;
+    upload(&app, &admin, &tax, "same.md", "same").await;
+    for name in ["../evil.md", ".hidden.md", "a\\b.md"] {
+        assert_eq!(upload(&app, &admin, &tax, name, "x").await.status, StatusCode::CREATED);
+    }
+
+    // What is there already is adopted when it is equal, otherwise only the user can upload it.
+    let ada = Tool::new(&app, &url, &admin).await;
+    ada.write("own.md", "own");
+    ada.write("same.md", "same");
+    ada.write(".private.md", "secret");
+    assert!(ada.connections.connect(&ada.server, "nothing", "tax").await.is_err());
+    assert_eq!(ada.connections.connect(&ada.server, &tax, "TAX").await.unwrap(), "tax");
+    assert!(ada.connections.connect(&ada.server, &tax, "Tax").await.is_err());
+    let report = ada.sync(&[]).await;
+    assert_eq!((&report["downloaded"], &report["uploaded"]), (&json!(1), &json!(0)));
+    assert_eq!(report["pending"], json!([{ "name": "own.md", "change": "added" }]));
+    assert_eq!(report["failed"].as_array().unwrap().len(), 3, "{report}");
+    assert_eq!(ada.text("eu/vat.md").unwrap(), "19 %");
+    assert!(!ada.dir.path().join("docs/evil.md").exists());
+
+    let report = ada.sync(&[("own.md", Choice::Upload)]).await;
+    assert_eq!((&report["uploaded"], &report["pending"]), (&json!(1), &json!([])));
+
+    // Bob gets everything, but may change nothing on the server.
+    let reader = Tool::new(&app, &url, &bob).await;
+    reader.connections.connect(&reader.server, &tax, "tax").await.unwrap();
+    let report = reader.sync(&[]).await;
+    assert_eq!((&report["downloaded"], &report["can_edit"]), (&json!(3), &json!(false)));
+    reader.write("own.md", "of bob");
+    let report = reader.sync(&[("own.md", Choice::Upload)]).await;
+    assert_eq!((&report["uploaded"], &report["failed"][3]["name"]), (&json!(0), &json!("own.md")));
+    reader.sync(&[("own.md", Choice::Theirs)]).await;
+    assert_eq!(reader.text("own.md").unwrap(), "own");
+
+    // Changes and deletions of Ada arrive by themselves once she has uploaded them.
+    ada.write("own.md", "newer");
+    std::fs::remove_file(ada.path("eu/vat.md")).unwrap();
+    let report = ada.sync(&[]).await;
+    let pending =
+        json!([{ "name": "eu/vat.md", "change": "deleted" }, { "name": "own.md", "change": "changed" }]);
+    assert_eq!(report["pending"], pending);
+    ada.sync(&[("own.md", Choice::Upload), ("eu/vat.md", Choice::Upload)]).await;
+    let report = reader.sync(&[]).await;
+    assert_eq!((&report["downloaded"], &report["removed"]), (&json!(1), &json!(1)));
+    assert_eq!((reader.text("own.md").unwrap().as_str(), reader.path("eu").exists()), ("newer", false));
+
+    // A project that is cloned anew loads the documents again.
+    std::fs::remove_dir_all(reader.path("")).unwrap();
+    assert_eq!(reader.sync(&[]).await["downloaded"], 2);
+
+    // Without the topic nothing is deleted.
+    let gone = format!("{TOPICS}/{tax}");
+    assert_eq!(send(&app, Method::DELETE, &gone, &admin, Value::Null).await.status, StatusCode::NO_CONTENT);
+    new_topic(&app, &admin, "Tax", true).await;
+    let error = reader.connections.sync(&reader.server, "tax", &Default::default()).await.unwrap_err();
+    assert!(error.to_string().contains("is gone"), "{error}");
+    assert_eq!(reader.text("own.md").unwrap(), "newer");
+    reader.connections.disconnect("tax").unwrap();
+    assert_eq!(reader.connections.list().unwrap(), []);
+    assert_eq!(reader.text("own.md").unwrap(), "newer");
+}
+
+#[tokio::test]
+async fn what_both_sides_changed_is_for_the_user_to_settle() {
+    let db = ready().await;
+    let (app, url) = served(&db, &[]).await;
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let tax = new_topic(&app, &admin, "Tax", true).await;
+    for name in ["a.md", "b.md", "c.md", "d.md"] {
+        upload(&app, &admin, &tax, name, "first").await;
+    }
+    let ada = Tool::new(&app, &url, &admin).await;
+    ada.connections.connect(&ada.server, &tax, "tax").await.unwrap();
+    ada.sync(&[]).await;
+    for name in ["a.md", "b.md", "c.md"] {
+        ada.write(name, "local");
+        upload(&app, &admin, &tax, name, "there").await;
+    }
+    ada.write("d.md", "local");
+    let documents = format!("{TOPICS}/{tax}/documents");
+    let id = async |name: &str| {
+        let list = read(&app, &documents, &admin).await.body;
+        let document = list.as_array().unwrap().iter().find(|document| document["name"] == name).cloned();
+        document.map(|document| document["id"].as_str().unwrap().to_owned())
+    };
+    let gone = format!("{documents}/{}", id("d.md").await.unwrap());
+    send(&app, Method::DELETE, &gone, &admin, Value::Null).await;
+
+    // The user chose to upload what they saw as a change, not to replace what others wrote since.
+    let report = ada.sync(&[("a.md", Choice::Upload)]).await;
+    let conflicts: Vec<_> =
+        report["conflicts"].as_array().unwrap().iter().map(|it| (&it["name"], &it["deleted"])).collect();
+    assert_eq!(json!(conflicts), json!([["a.md", false], ["b.md", false], ["c.md", false], ["d.md", true]]));
+    assert_eq!(ada.text("a.md").unwrap(), "local");
+
+    let before = id("a.md").await;
+    let report =
+        ada.sync(&[("a.md", Choice::Mine), ("b.md", Choice::Theirs), ("d.md", Choice::Theirs)]).await;
+    assert_eq!(report["conflicts"], json!([{ "name": "c.md", "deleted": false }]));
+    assert_ne!(id("a.md").await, before);
+    assert_eq!((ada.text("b.md").unwrap().as_str(), ada.text("d.md")), ("there", None));
+
+    // Both did the same.
+    ada.write("c.md", "there");
+    let report = ada.sync(&[]).await;
+    assert_eq!((&report["conflicts"], &report["pending"]), (&json!([]), &json!([])));
 }
 
 /// As they see the project itself.

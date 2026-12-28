@@ -7158,7 +7158,7 @@ checksum = "df202b0b0f5b8e389955afd5f27b007b00fb948162953f1db9c70d2c7e3157d7"
 
 [[package]]
 name = "persuader-client"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -7222,7 +7222,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -7275,7 +7275,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server-desktop"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "persuader-client",
