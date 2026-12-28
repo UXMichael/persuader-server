@@ -286,6 +286,67 @@ test("a user sees offered extensions and can change nothing", async () => {
   expect(screen.queryByRole("button", { name: /Upload|New version|Delete/ })).toBeNull();
 });
 
+const PLUGIN = {
+  name: "wip-limit",
+  about: { version: "1.0.0", summary: "Limits\u202e lanes", events: ["move-item"] },
+  fingerprint: "ab12",
+  bytes: 80_000,
+  settings: {},
+  active: false,
+  version: 1,
+  updated_at: DATE,
+};
+
+test("an administrator uploads a plugin, sets it up and turns it on", async () => {
+  let plugins: (typeof PLUGIN)[] = [];
+  fake.routes["GET /api/v1/plugins"] = () => ({ body: plugins });
+  fake.routes["POST /api/v1/plugins"] = () => {
+    plugins = [PLUGIN];
+    return { status: 201, body: PLUGIN };
+  };
+  fake.routes["PUT /api/v1/plugins/wip-limit"] = (sent) => {
+    plugins = [{ ...plugins[0]!, ...(sent as object), version: plugins[0]!.version + 1 }];
+    return { body: plugins[0] };
+  };
+  window.history.replaceState(null, "", "/plugins");
+  render(<App />);
+  const input = await screen.findByLabelText<HTMLInputElement>("Upload plugin", { selector: "input" });
+  await user.upload(input, new File(["ä"], "wip_limit.wasm"));
+  const entry = within(await screen.findByRole("listitem", { name: "wip-limit" }));
+  expect(fake.calls).toContainEqual(["POST /api/v1/plugins", { component: "w6Q=" }]);
+  expect(entry.getByText("Off")).toBeTruthy();
+  expect(entry.getByText("Limits\\u202e lanes")).toBeTruthy();
+  expect(entry.getByText("Work items that move to another lane")).toBeTruthy();
+
+  await user.click(entry.getByText("Settings", { selector: "summary, summary *" }));
+  const settings = () => entry.getByRole("textbox", { name: "Settings" });
+  await user.clear(settings());
+  await user.type(settings(), "[[1]");
+  await user.click(entry.getByRole("button", { name: "Save" }));
+  expect(entry.getByText("This is no JSON object.")).toBeTruthy();
+  await user.clear(settings());
+  await user.type(settings(), '{{"review": 2}');
+  await user.click(entry.getByRole("button", { name: "Save" }));
+  const saved = ["PUT /api/v1/plugins/wip-limit", { version: 1, active: false, settings: { review: 2 } }];
+  await waitFor(() => expect(fake.calls).toContainEqual(saved));
+
+  await user.click(await screen.findByRole("button", { name: "Turn on wip-limit" }));
+  expect(await entry.findByText("On")).toBeTruthy();
+  const on = { version: 2, active: true, settings: { review: 2 } };
+  expect(fake.calls).toContainEqual(["PUT /api/v1/plugins/wip-limit", on]);
+});
+
+test("the reason of a plugin is shown when it refuses a profile", async () => {
+  fake.routes["PUT /api/v1/profiles/p1"] = () => ({
+    status: 409,
+    body: { error: "refused", message: "Only the mode ask.", plugin: "modes" },
+  });
+  render(<App />);
+  await user.click((await screen.findAllByRole("button", { name: /^Edit/ }))[0]!);
+  await user.click(await screen.findByRole("button", { name: "Save" }));
+  expect(await screen.findByText("A rule of this server does not allow this: Only the mode ask.")).toBeTruthy();
+});
+
 test("an administrator gives a project a topic", async () => {
   topicRoutes();
   const project = { id: "p1", name: "A", description: "", version: 1, updated_at: DATE, teams: [], boards: [] };

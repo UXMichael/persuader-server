@@ -3,11 +3,13 @@
 
 mod extensions;
 mod knowledge;
+mod plugins;
 mod projects;
 mod units;
 
 pub use extensions::*;
 pub use knowledge::*;
+pub use plugins::*;
 use projects::current;
 pub use projects::*;
 pub use units::*;

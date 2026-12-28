@@ -15,6 +15,7 @@
     "knowledge": "Wissen",
     "extensions": "Erweiterungen",
     "users": "Nutzer",
+    "plugins": "Plugins",
     "providers": "Anmeldung",
     "system": "System",
     "account": "Konto"
@@ -39,7 +40,9 @@
     "invalid": "Einige Werte stimmen nicht.",
     "updates_unreachable": "Die Liste der Versionen ist nicht erreichbar. Einzelheiten stehen im Protokoll des Servers.",
     "unreachable": "Der Server ist nicht erreichbar.",
-    "internal": "Der Server konnte nicht antworten. Einzelheiten stehen in seinem Protokoll."
+    "internal": "Der Server konnte nicht antworten. Einzelheiten stehen in seinem Protokoll.",
+    "refused": "Eine Regel dieses Servers lässt das nicht zu: {{reason}}",
+    "plugin_failed": "Ein Plugin dieses Servers ist fehlgeschlagen, deshalb wurde nichts geändert. Ein Administrator kann es ausschalten."
   },
   "login": {
     "title": "Anmelden",
@@ -312,14 +315,36 @@
       "files": "Dateien"
     }
   },
-  "editor": {
-    "edit": "„{{name}}“ bearbeiten",
-    "subtitle": "Die Einstellungen sind ein Teil von persuaders Config-Datei.",
-    "name": "Name",
-    "description": "Beschreibung",
-    "config": "Einstellungen (JSON)",
-    "configHint": "Geprüft gegen das Config-Schema von persuader. Keine API-Keys oder andere Geheimnisse: Nenne stattdessen Umgebungsvariablen.",
-    "noJson": "Das ist kein gültiges JSON: {{reason}}",
-    "save": "Speichern"
+  "plugins": {
+    "title": "Plugins",
+    "subtitle": "WebAssembly-Komponenten, die auf diesem Server prüfen, was Nutzer speichern, und es mit einer Begründung ablehnen können. Sie haben keinen Zugriff auf Dateien, Netzwerk oder Datenbank.",
+    "add": "Plugin hochladen",
+    "none": "Es gibt noch keine Plugins",
+    "noneHint": "Wähle eine .wasm-Datei. Sie bewirkt nichts, bis du sie einschaltest.",
+    "tooLarge": "Die Datei ist größer als 20 MB",
+    "on": "An",
+    "off": "Aus",
+    "turnOn": "Einschalten",
+    "turnOnNamed": "{{name}} einschalten",
+    "turnOff": "Ausschalten",
+    "turnOffNamed": "{{name}} ausschalten",
+    "replace": "Neue Version",
+    "replaceNamed": "Neue Version von {{name}}",
+    "delete": "Löschen",
+    "deleteNamed": "{{name}} löschen",
+    "deleteQuestion": "Das Plugin „{{name}}“ löschen?",
+    "deleteNote": "Was es prüft, wird danach auf allen Servern ohne Prüfung gespeichert. Seine Einstellungen gehen verloren.",
+    "checks": "Prüft",
+    "event": {
+      "save-item": "Neue und geänderte Karten",
+      "move-item": "Karten, die in eine andere Spalte wandern",
+      "save-profile": "Neue und geänderte Profile"
+    },
+    "file": "Datei",
+    "fingerprint": "SHA-256",
+    "details": "Einzelheiten",
+    "settings": "Einstellungen",
+    "settingsHint": "Ein JSON-Objekt, das das Plugin liest. Was hineingehört, beschreibt sein Autor. Keine Passwörter oder Schlüssel.",
+    "noObject": "Das ist kein JSON-Objekt."
   }
 }

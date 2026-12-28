@@ -4,6 +4,7 @@ use crate::{
     App,
     auth::{Active, Admin, Caller, ProviderInfo},
     error::{ApiError, ApiResult},
+    plugins::Event,
     profiles,
     store::{Identity, Profile, Role, Session, State as AccountState, User},
     system,
@@ -15,7 +16,7 @@ use axum::{
     routing::{any, delete, get, patch},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 pub fn router() -> Router<App> {
@@ -175,6 +176,22 @@ async fn open_profile(app: &App, caller: &Caller, id: Uuid) -> ApiResult<Profile
     Ok(profile)
 }
 
+async fn ask_plugins(
+    app: &App,
+    caller: &Caller,
+    name: &str,
+    description: &str,
+    config: &Value,
+) -> ApiResult<()> {
+    let input = async || {
+        Ok(json!({
+            "user": { "name": caller.user.name, "admin": caller.user.role == Role::Admin },
+            "profile": { "name": name, "description": description, "config": config },
+        }))
+    };
+    app.plugins.check(Event::SaveProfile, input).await
+}
+
 async fn user_profiles(
     State(app): State<App>,
     Active(caller): Active,
@@ -202,6 +219,7 @@ async fn create_profile(
     let owner = profile_owner(&app, &caller, &id).await?;
     let (name, description) = (new.name.trim(), new.description.trim());
     profiles::check(name, description, &new.config)?;
+    ask_plugins(&app, &caller, name, description, &new.config).await?;
     let profile = app.store.create_profile(owner, name, description, &new.config).await?;
     Ok((StatusCode::CREATED, Json(profile)))
 }
@@ -234,6 +252,7 @@ async fn update_profile(
     open_profile(&app, &caller, id).await?;
     let (name, description) = (change.name.trim(), change.description.trim());
     profiles::check(name, description, &change.config)?;
+    ask_plugins(&app, &caller, name, description, &change.config).await?;
     Ok(Json(app.store.update_profile(id, change.version, name, description, &change.config).await?))
 }
 

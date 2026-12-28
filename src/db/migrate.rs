@@ -26,6 +26,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 6, name: "pm2", sql: include_str!("../../migrations/0006_pm2.sql") },
     Migration { version: 7, name: "extensions", sql: include_str!("../../migrations/0007_extensions.sql") },
     Migration { version: 8, name: "live boards", sql: include_str!("../../migrations/0008_live_boards.sql") },
+    Migration { version: 9, name: "plugins", sql: include_str!("../../migrations/0009_plugins.sql") },
 ];
 
 /// The version of the tables that this program works with.

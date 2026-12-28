@@ -24,6 +24,8 @@ src/                  the server (axum)
   profiles.rs         checks a profile against the config schema of persuader
   extensions.rs       extensions that are offered to the tools; read by core/crates/persuader-extensions, never run
   live.rs             tells clients at once when a board changes: WebSocket `/api/v1/live`
+  plugins/            plugins of the server, WebAssembly components that can refuse what users save: mod.rs (events, upload),
+                      runtime.rs (Wasmtime); their interface is wit/plugin.wit, an example in examples/wip-limit
   knowledge/          topics with documents and their search: mod.rs (search, computing vectors), api.rs, text.rs (documents
                       to passages), words.rs (keywords, BM25), embeddings.rs (embedding model), index.rs (LanceDB)
   projects.rs         teams, projects, boards and work items: who may see and change what (`Rights`)
@@ -69,6 +71,10 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   are new files in `migrations/`; the previous version must be able to work with it while servers are updated.
 - The LanceDB files of a server are only a copy of the table `embeddings`. What a search finds is read from the shared
   database, so rights and deletions count at once. `Store::topics` alone decides who may read a topic.
+- A plugin gets no files, network, programs, variables or database, and can only refuse. One that fails refuses, too.
+  Only administrators upload them and turn them on. Which are active is read from the database for each check, never
+  from memory. A released version of `wit/plugin.wit` never changes; a new one is offered beside it. A new way to save
+  what an event is about has to ask `Plugins::check`. Take each `48.0.x` of Wasmtime, here and in persuader.
 - `Store::extensions` alone decides who may get an extension.
 - SQL has to work with every database: read the top of `src/db/mod.rs`, and run the tests with all four when you
   change SQL or migrations. SQL Server allows only one path of `ON DELETE CASCADE` from one table to another.

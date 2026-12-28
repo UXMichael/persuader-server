@@ -15,6 +15,7 @@
     "knowledge": "Knowledge",
     "extensions": "Extensions",
     "users": "Users",
+    "plugins": "Plugins",
     "providers": "Sign-in",
     "system": "System",
     "account": "Account"
@@ -39,7 +40,9 @@
     "invalid": "Some values are wrong.",
     "updates_unreachable": "The list of versions cannot be reached. The log of the server has the details.",
     "unreachable": "The server cannot be reached.",
-    "internal": "The server could not answer. Its log has the details."
+    "internal": "The server could not answer. Its log has the details.",
+    "refused": "A rule of this server does not allow this: {{reason}}",
+    "plugin_failed": "A plugin of this server failed, so nothing was changed. An administrator can turn it off."
   },
   "login": {
     "title": "Sign in",
@@ -312,14 +315,36 @@
       "files": "Files"
     }
   },
-  "editor": {
-    "edit": "Edit “{{name}}”",
-    "subtitle": "The settings are a part of persuader's config file.",
-    "name": "Name",
-    "description": "Description",
-    "config": "Settings (JSON)",
-    "configHint": "Checked against persuader's config schema. No API keys or other secrets: name environment variables instead.",
-    "noJson": "This is no valid JSON: {{reason}}",
-    "save": "Save"
+  "plugins": {
+    "title": "Plugins",
+    "subtitle": "WebAssembly components that check on this server what users save, and can refuse it with a reason. They have no access to files, the network or the database.",
+    "add": "Upload plugin",
+    "none": "There are no plugins yet",
+    "noneHint": "Choose a .wasm file. It does nothing until you turn it on.",
+    "tooLarge": "The file is larger than 20 MB",
+    "on": "On",
+    "off": "Off",
+    "turnOn": "Turn on",
+    "turnOnNamed": "Turn on {{name}}",
+    "turnOff": "Turn off",
+    "turnOffNamed": "Turn off {{name}}",
+    "replace": "New version",
+    "replaceNamed": "New version of {{name}}",
+    "delete": "Delete",
+    "deleteNamed": "Delete {{name}}",
+    "deleteQuestion": "Delete the plugin “{{name}}”?",
+    "deleteNote": "What it checks is then saved without a check, on all servers. Its settings are lost.",
+    "checks": "Checks",
+    "event": {
+      "save-item": "New and changed work items",
+      "move-item": "Work items that move to another lane",
+      "save-profile": "New and changed profiles"
+    },
+    "file": "File",
+    "fingerprint": "SHA-256",
+    "details": "Details",
+    "settings": "Settings",
+    "settingsHint": "A JSON object that the plugin reads. Its author describes what belongs in it. No passwords or keys.",
+    "noObject": "This is no JSON object."
   }
 }

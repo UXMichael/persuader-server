@@ -36,6 +36,13 @@ pub enum ApiError {
     UpdatesUnreachable,
     BadRequest(&'static str),
     Invalid(Vec<Issue>),
+    /// A plugin does not allow the change.
+    Refused {
+        plugin: String,
+        reason: String,
+    },
+    /// The plugin that should check the change; the reason is in the log.
+    PluginFailed(String),
     Internal(anyhow::Error),
 }
 
@@ -76,6 +83,16 @@ impl IntoResponse for ApiError {
                 let body =
                     json!({ "error": "invalid", "message": "Some values are wrong.", "issues": issues });
                 return (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response();
+            }
+            // The plugin has a key of its own, so that the interface can word the rest.
+            Refused { plugin, reason } => {
+                let body = json!({ "error": "refused", "message": reason, "plugin": plugin });
+                return (StatusCode::CONFLICT, Json(body)).into_response();
+            }
+            PluginFailed(plugin) => {
+                let message = format!("The plugin {plugin} failed, so nothing was changed.");
+                let body = json!({ "error": "plugin_failed", "message": message, "plugin": plugin });
+                return (StatusCode::CONFLICT, Json(body)).into_response();
             }
             Internal(error) => {
                 // The details may name hosts or tables, so they stay in the log.

@@ -1396,3 +1396,217 @@ async fn a_project_of_an_older_server_gets_its_unit_with_the_first_change() {
     assert_eq!(status(&app, Method::PUT, &path, &admin, Value::Null).await, 204);
     assert_eq!(read(&app, "/api/v1/projects", &admin).await.body.as_array().unwrap().len(), 1);
 }
+
+const PLUGINS: &str = "/api/v1/plugins";
+
+/// A plugin `name` that wants to check `event`, as WebAssembly text. It runs `body` and then answers what is at the
+/// address 16: nothing, unless `body` writes something else there.
+fn plugin_text(name: &str, version: &str, event: &str, body: &str) -> String {
+    let texts = format!("{name}{version}Checks{event}");
+    let mut at = 1024;
+    let mut place = |text: &str| {
+        let start = at;
+        at += text.len();
+        format!("(i32.const {start}) (i32.const {})", text.len())
+    };
+    let (name, version, summary, event) = (place(name), place(version), place("Checks"), place(event));
+    let record = r#"(record (field "name" string) (field "version" string) (field "summary" string)
+                            (field "events" (list string)))"#;
+    let check =
+        r#"(param "event" string) (param "input" string) (result (result (option string) (error string)))"#;
+    let options = r#"(memory (core memory $i "memory")) (realloc (core func $i "realloc"))"#;
+    format!(
+        r#"(component
+          (core module $m
+            (memory (export "memory") 1)
+            (global $next (mut i32) (i32.const 8192))
+            (data (i32.const 1024) "{texts}")
+            (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+              (local $start i32)
+              (local.set $start (global.get $next))
+              (global.set $next (i32.add (local.get $start) (local.get 3)))
+              (local.get $start))
+            (func $text (param $to i32) (param $start i32) (param $length i32)
+              (i32.store (local.get $to) (local.get $start))
+              (i32.store offset=4 (local.get $to) (local.get $length)))
+            (func (export "describe") (result i32)
+              (call $text (i32.const 64) {name})
+              (call $text (i32.const 72) {version})
+              (call $text (i32.const 80) {summary})
+              (call $text (i32.const 88) (i32.const 96) (i32.const 1))
+              (call $text (i32.const 96) {event})
+              (i32.const 64))
+            (func (export "check") (param $event i32) (param $event_length i32)
+              (param $input i32) (param $length i32) (result i32)
+              {body}
+              (i32.const 16)))
+          (core instance $i (instantiate $m))
+          (type $description {record})
+          (func $describe (result $description) (canon lift (core func $i "describe") {options}))
+          (func $check {check} (canon lift (core func $i "check") {options}))
+          (component $named
+            (type $own {record})
+            (import "type" (type $description (eq $own)))
+            (import "describe" (func $describe (result $description)))
+            (import "check" (func $check {check}))
+            (export $exported "description" (type $description))
+            (export "describe" (func $describe) (func (result $exported)))
+            (export "check" (func $check)))
+          (instance $plugin (instantiate $named
+            (with "type" (type $description)) (with "describe" (func $describe)) (with "check" (func $check))))
+          (export "persuader:server-plugin/plugin@1.0.0" (instance $plugin)))"#
+    )
+}
+
+fn component(text: &str) -> String {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    STANDARD.encode(wat::parse_str(text).unwrap())
+}
+
+/// Refuses everything, with its input as the reason.
+const REFUSE: &str = "(i32.store8 (i32.const 20) (i32.const 1))
+                      (call $text (i32.const 24) (local.get $input) (local.get $length))";
+
+#[tokio::test]
+async fn plugins_check_what_users_save_until_they_are_turned_off() {
+    let db = ready().await;
+    // Two servers with the same database.
+    let (app, other) = (app(&db, &[]), app(&db, &[]));
+    let (_, admin) = user(&app, "admin", Role::Admin).await;
+    let (_, anna) = user(&app, "anna", Role::User).await;
+    let upload = json!({ "component": component(&plugin_text("strict", "1.0.0", "save-profile", REFUSE)) });
+    assert_eq!(send(&app, Method::POST, PLUGINS, &anna, upload.clone()).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(read(&app, PLUGINS, &anna).await.status, StatusCode::FORBIDDEN);
+    let made = send(&app, Method::POST, PLUGINS, &admin, upload.clone()).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    assert_eq!((&made.body["name"], &made.body["active"]), (&json!("strict"), &json!(false)));
+    let about = json!({ "version": "1.0.0", "summary": "Checks", "events": ["save-profile"] });
+    assert_eq!(made.body["about"], about);
+    let taken = send(&app, Method::POST, PLUGINS, &admin, upload).await;
+    assert_eq!(taken.body["error"], "name_taken");
+
+    let save = async |app: &App| {
+        let profile = json!({ "name": Uuid::new_v4(), "config": { "chat-mode": "ask" } });
+        send(app, Method::POST, "/api/v1/users/me/profiles", &anna, profile).await
+    };
+    // Turned off, it does nothing.
+    assert_eq!(save(&other).await.status, StatusCode::CREATED);
+    let one = format!("{PLUGINS}/strict");
+    let change = |version: i64, active: bool, settings: Value| json!({ "version": version, "active": active, "settings": settings });
+    let list = send(&app, Method::PUT, &one, &admin, change(1, true, json!([]))).await;
+    assert_eq!(list.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let forbidden = send(&app, Method::PUT, &one, &anna, change(1, true, json!({}))).await;
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+    let on = send(&app, Method::PUT, &one, &admin, change(1, true, json!({ "limit": 3 }))).await;
+    assert_eq!((on.status, &on.body["active"]), (StatusCode::OK, &json!(true)));
+
+    // It counts at once on the other server, too.
+    for server in [&app, &other] {
+        let refused = save(server).await;
+        assert_eq!((refused.status, &refused.body["error"]), (StatusCode::CONFLICT, &json!("refused")));
+        assert_eq!(refused.body["plugin"], "strict");
+        let input: Value = serde_json::from_str(refused.body["message"].as_str().unwrap()).unwrap();
+        assert_eq!(input["settings"], json!({ "limit": 3 }));
+        assert_eq!(input["user"], json!({ "name": "anna", "admin": false }));
+        assert_eq!(input["profile"]["config"]["chat-mode"], "ask");
+    }
+
+    // A new version stays on and replaces the old one everywhere.
+    let files = format!("{one}/component");
+    let next = |version: i64, text: String| json!({ "version": version, "component": component(&text) });
+    let another = next(2, plugin_text("lenient", "1.0.0", "save-profile", ""));
+    let another = send(&app, Method::PUT, &files, &admin, another).await;
+    assert_eq!(another.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let lenient = plugin_text("strict", "2.0.0", "save-profile", "");
+    let outdated = send(&app, Method::PUT, &files, &admin, next(1, lenient.clone())).await;
+    assert_eq!(outdated.body["error"], "outdated");
+    let replaced = send(&app, Method::PUT, &files, &admin, next(2, lenient)).await;
+    assert_eq!((replaced.status, &replaced.body["about"]["version"]), (StatusCode::OK, &json!("2.0.0")));
+    assert_eq!(
+        (&replaced.body["active"], &replaced.body["settings"]),
+        (&json!(true), &json!({ "limit": 3 }))
+    );
+    assert_eq!(save(&other).await.status, StatusCode::CREATED);
+
+    // One that fails refuses, until somebody turns it off or deletes it.
+    for (version, body) in
+        [(3, "unreachable"), (4, "(loop $l (br $l))"), (5, "(i32.store8 (i32.const 16) (i32.const 1))")]
+    {
+        let broken = next(version, plugin_text("strict", "3.0.0", "save-profile", body));
+        assert_eq!(send(&app, Method::PUT, &files, &admin, broken).await.status, StatusCode::OK);
+        let failed = save(&other).await;
+        assert_eq!((failed.status, &failed.body["error"]), (StatusCode::CONFLICT, &json!("plugin_failed")));
+        assert_eq!(failed.body["plugin"], "strict");
+    }
+    assert_eq!(send(&app, Method::DELETE, &one, &anna, Value::Null).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(send(&app, Method::DELETE, &one, &admin, Value::Null).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(save(&other).await.status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn plugins_check_work_items_with_what_is_on_the_board() {
+    let db = ready().await;
+    let app = app(&db, &[]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let project = create(&app, "/api/v1/projects", &admin, json!({ "name": "Shop", "teams": [] })).await;
+    let new = json!({ "name": "Sprint" });
+    let board = create(&app, &format!("/api/v1/projects/{project}/boards"), &admin, new).await;
+    let items = format!("/api/v1/boards/{board}/items");
+    let draft = |title: &str, lane: &str| json!({ "kind": "task", "title": title, "lane": lane });
+    for (title, lane) in [("one", "backlog"), ("two", "backlog"), ("three", "ready")] {
+        assert_eq!(status(&app, Method::POST, &items, &admin, draft(title, lane)).await, 201);
+    }
+    for (name, event) in [("mover", "move-item"), ("saver", "save-item")] {
+        let upload = json!({ "component": component(&plugin_text(name, "1", event, REFUSE)) });
+        assert_eq!(status(&app, Method::POST, PLUGINS, &admin, upload).await, 201);
+        let on = json!({ "version": 1, "active": true, "settings": {} });
+        assert_eq!(status(&app, Method::PUT, &format!("{PLUGINS}/{name}"), &admin, on).await, 200);
+    }
+    let input = |answer: Answer, plugin: &str| -> Value {
+        assert_eq!((&answer.body["error"], &answer.body["plugin"]), (&json!("refused"), &json!(plugin)));
+        serde_json::from_str(answer.body["message"].as_str().unwrap()).unwrap()
+    };
+
+    let moved = |lane: &str| json!({ "lane": lane, "before": null });
+    let to = format!("{items}/1/move");
+    let refused = input(send(&app, Method::POST, &to, &admin, moved("ready")).await, "mover");
+    assert_eq!(refused["lanes"], json!({ "backlog": 2, "ready": 1 }));
+    assert_eq!((&refused["to"], &refused["item"]["lane"]), (&json!("ready"), &json!("backlog")));
+    assert_eq!((&refused["item"]["title"], &refused["board"]["name"]), (&json!("one"), &json!("Sprint")));
+    // Only the order changes.
+    assert_eq!(status(&app, Method::POST, &to, &admin, moved("backlog")).await, 204);
+
+    let refused = input(send(&app, Method::POST, &items, &admin, draft("four", "review")).await, "saver");
+    assert_eq!((&refused["item"]["number"], &refused["item"]["lane"]), (&Value::Null, &json!("review")));
+    let change = json!({ "kind": "bug", "title": "One", "version": 1 });
+    let refused = input(send(&app, Method::PUT, &format!("{items}/1"), &admin, change).await, "saver");
+    assert_eq!((&refused["item"]["title"], &refused["before"]["title"]), (&json!("One"), &json!("one")));
+    assert_eq!((&refused["item"]["kind"], &refused["before"]["kind"]), (&json!("bug"), &json!("task")));
+
+    let all = read(&app, &format!("/api/v1/boards/{board}"), &admin).await.body["items"].take();
+    assert_eq!(all.as_array().unwrap().len(), 3);
+    assert!(all.as_array().unwrap().iter().all(|item| item["title"] != "One"));
+}
+
+#[tokio::test]
+async fn components_that_are_no_plugins_are_refused_with_the_reason() {
+    let db = ready().await;
+    let app = app(&db, &[]);
+    let (_, admin) = user(&app, "admin", Role::Admin).await;
+    for (component, reason) in [
+        ("?".to_owned(), "no Base64"),
+        (component("(module)"), "no WebAssembly component"),
+        (component("(component)"), "persuader:server-plugin@1.0.0"),
+        (
+            component(r#"(component (import "wasi:http/types@0.2.0" (instance (export "x" (func)))))"#),
+            "does not offer",
+        ),
+        (component(&plugin_text("Strict!", "1", "save-item", "")), "small letters"),
+        (component(&plugin_text("strict", "1", "delete-item", "")), "`delete-item`"),
+    ] {
+        let answer = send(&app, Method::POST, PLUGINS, &admin, json!({ "component": component })).await;
+        assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY, "{reason}");
+        let message = answer.body["issues"][0]["message"].as_str().unwrap();
+        assert!(message.contains(reason), "{reason}: {message}");
+    }
+}

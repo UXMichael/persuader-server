@@ -12,6 +12,7 @@ mod error;
 mod extensions;
 mod knowledge;
 mod live;
+mod plugins;
 mod pm2;
 mod profiles;
 mod projects;
@@ -49,6 +50,7 @@ pub struct App {
     pub auth: Arc<auth::Auth>,
     pub knowledge: Arc<knowledge::Knowledge>,
     pub live: Arc<live::Live>,
+    pub plugins: Arc<plugins::Plugins>,
 }
 
 impl App {
@@ -56,12 +58,14 @@ impl App {
         options.check()?;
         let auth = auth::Auth::new(options.providers()?)?;
         let knowledge = Arc::new(knowledge::Knowledge::new(store.clone(), &options)?);
+        let plugins = Arc::new(plugins::Plugins::new(store.clone()));
         Ok(Self {
             store,
             options: Arc::new(options),
             auth: Arc::new(auth),
             knowledge,
             live: Arc::new(live::Live::new()),
+            plugins,
         })
     }
 }
@@ -190,6 +194,7 @@ fn router(app: App) -> Router {
         .merge(live::router())
         .merge(knowledge::router())
         .merge(extensions::router())
+        .merge(plugins::router())
         .merge(auth::router())
         .layer(header(header::CACHE_CONTROL, "no-store"));
     // From now on browsers come with HTTPS only, also when somebody types http://.

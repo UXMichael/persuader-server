@@ -1,6 +1,6 @@
 [package]
 name = "persuader-server"
-version = "0.12.0"
+version = "0.13.0"
 edition = "2024"
 # Required by LanceDB in persuader-knowledge.
 rust-version = "1.95"
@@ -59,12 +59,18 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 uuid = { version = "1", features = ["serde", "v4"] }
+# Plugins. 48 is the line with long-term support: take its security fixes (`cargo update -p wasmtime -p wasmtime-wasi`),
+# but no newer line.
+wasmtime = { version = "48.0.12", default-features = false, features = ["async", "component-model", "cranelift", "parallel-compilation", "runtime", "std"] }
+wasmtime-wasi = { version = "48.0.12", default-features = false, features = ["p2"] }
 
 [dev-dependencies]
 persuader-client = { path = "crates/persuader-client" }
 reqwest = { version = "0.12", default-features = false, features = ["cookies"] }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
+# Writes the WebAssembly components of the tests.
+wat = "1"
 
 [workspace]
 members = ["crates/persuader-client", "crates/persuader-package", "desktop"]
