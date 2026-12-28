@@ -46,10 +46,7 @@ pub fn check(files: &[File]) -> Result<()> {
     let mut known: HashMap<String, (&str, bool)> = HashMap::new();
     for file in files {
         let path = file.path.as_str();
-        ensure!(path.len() <= MAX_PATH, "the path {path:?} is too long");
-        for part in path.split('/') {
-            check_part(part).with_context(|| format!("the path {path:?} cannot be used"))?;
-        }
+        check_path(path)?;
         let ends = path.match_indices('/').map(|(index, _)| (index, false)).chain([(path.len(), true)]);
         for (end, is_file) in ends {
             match known.entry(path[..end].to_lowercase()) {
@@ -66,9 +63,18 @@ pub fn check(files: &[File]) -> Result<()> {
     Ok(())
 }
 
+/// Whether a file can have this path on every system, and it leads out of no folder.
+pub fn check_path(path: &str) -> Result<()> {
+    ensure!(path.len() <= MAX_PATH, "the path {path:?} is too long");
+    for part in path.split('/') {
+        check_part(part).with_context(|| format!("the path {path:?} cannot be used"))?;
+    }
+    Ok(())
+}
+
 fn check_part(part: &str) -> Result<()> {
     ensure!(!part.is_empty() && part != "." && part != "..", "a part of it is empty or leads elsewhere");
-    ensure!(!part.eq_ignore_ascii_case(".git"), "the history of a repository is not part of an extension");
+    ensure!(!part.eq_ignore_ascii_case(".git"), "it belongs to the history of a repository");
     let forbidden = |char: char| char.is_control() || r#"\:*?"<>|"#.contains(char);
     ensure!(!part.contains(forbidden), "it has a character that Windows does not allow");
     ensure!(!part.ends_with(['.', ' ']), "Windows allows no dot or space at the end of a name");

@@ -3,7 +3,7 @@
 use super::{ORGANISATION, Store, all, current, found, name_taken, word};
 use crate::{
     db::{self, Row},
-    error::ApiResult,
+    error::{ApiError, ApiResult},
     knowledge::{Passage, words},
     values,
 };
@@ -72,6 +72,17 @@ pub struct Document {
     pub embedded: bool,
     /// The embedding model refused it or did not answer. It is tried again.
     pub failed: bool,
+}
+
+/// Which document of the same name a new one takes the place of.
+#[derive(Debug, Clone, Copy)]
+pub enum Replaces {
+    /// Whichever there is.
+    Any,
+    /// There must be none.
+    Nothing,
+    /// It must still be this one.
+    Document(Uuid),
 }
 
 /// A passage that a search found.
@@ -277,14 +288,15 @@ impl Store {
         all(self.db.query(SQL, values![topic, model]).await?, Document::read)
     }
 
-    /// Adds a document. One with the same name is replaced.
+    /// Adds a document and returns its id.
     pub async fn add_document(
         &self,
         topic: &Topic,
         name: &str,
         content: Vec<u8>,
         passages: &[Passage],
-    ) -> ApiResult<()> {
+        replaces: Replaces,
+    ) -> ApiResult<Uuid> {
         const DOCUMENT: &str = "INSERT INTO documents (id, topic_id, name, content, bytes, passages, words)
                                 VALUES ($1, $2, $3, $4, $5, $6, $7)";
         const PASSAGE: &str = "INSERT INTO passages (document_id, position, title, first_line, content)
@@ -301,13 +313,24 @@ impl Store {
         let passage_count = i64::try_from(passages.len())?;
         let word_count = i64::try_from(words.iter().map(Vec::len).sum::<usize>())?;
         let mut transaction = self.db.begin().await?;
-        transaction
-            .execute("DELETE FROM documents WHERE topic_id = $1 AND name = $2", values![topic.id, name])
-            .await?;
-        transaction
+        const SAME_NAME: &str = "DELETE FROM documents WHERE topic_id = $1 AND name = $2";
+        match replaces {
+            Replaces::Any => {
+                transaction.execute(SAME_NAME, values![topic.id, name]).await?;
+            }
+            Replaces::Nothing => {}
+            Replaces::Document(known) => {
+                let sql = format!("{SAME_NAME} AND id = $3");
+                current(transaction.execute(&sql, values![topic.id, name, known]).await?)?;
+            }
+        }
+        let added = transaction
             .execute(DOCUMENT, values![id, topic.id, name, content, bytes, passage_count, word_count])
-            .await
-            .map_err(name_taken)?;
+            .await;
+        added.map_err(|error| match (name_taken(error), replaces) {
+            (ApiError::NameTaken, Replaces::Nothing | Replaces::Document(_)) => ApiError::Outdated,
+            (error, _) => error,
+        })?;
         for (position, passage) in (0i64..).zip(passages) {
             let line = i64::from(passage.line);
             transaction.execute(PASSAGE, values![id, position, passage.title, line, passage.text]).await?;
@@ -324,7 +347,7 @@ impl Store {
             transaction.execute(WORD, values![word, id, places]).await?;
         }
         transaction.commit().await?;
-        Ok(())
+        Ok(id)
     }
 
     /// Name and content.

@@ -1,6 +1,6 @@
 [package]
 name = "persuader-server"
-version = "0.15.0"
+version = "0.16.0"
 edition = "2024"
 # Required by LanceDB in persuader-knowledge.
 rust-version = "1.95"

@@ -5,17 +5,18 @@ use crate::{
     App,
     auth::{Active, Admin, Caller},
     error::{ApiError, ApiResult},
-    store::{Document, Language, Role, Topic, TopicDraft, TopicMember},
+    store::{Document, Language, Replaces, Role, Topic, TopicDraft, TopicMember},
 };
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 const MAX_DOCUMENT: usize = 20 << 20;
@@ -215,13 +216,30 @@ struct NewDocument {
     content: String,
 }
 
+/// What the document takes the place of: `none`, or the id of the one with this name that the client knows. If there is
+/// another one by now, the answer is `outdated`. Without it, whatever has the name is replaced. It is in the
+/// address, because servers before version 0.15.0 refuse a body with an unknown field.
+#[derive(Deserialize)]
+struct Upload {
+    replaces: Option<String>,
+}
+
 async fn add_document(
     State(app): State<App>,
     Active(caller): Active,
     Path(key): Path<String>,
+    Query(upload): Query<Upload>,
     Json(new): Json<NewDocument>,
-) -> ApiResult<StatusCode> {
+) -> ApiResult<(StatusCode, Json<Value>)> {
     let topic = open_to_edit(&app, &caller, &key).await?;
+    let replaces = match upload.replaces.as_deref() {
+        None => Replaces::Any,
+        Some("none") => Replaces::Nothing,
+        Some(id) => {
+            let id = Uuid::parse_str(id).map_err(|_| ApiError::invalid("replaces", "This is no id."))?;
+            Replaces::Document(id)
+        }
+    };
     let name = new.name.trim().to_owned();
     if name.is_empty() || name.chars().count() > MAX_DOCUMENT_NAME || name.chars().any(char::is_control) {
         return Err(ApiError::invalid("name", format!("Must have 1 to {MAX_DOCUMENT_NAME} characters.")));
@@ -236,9 +254,9 @@ async fn add_document(
         (name, content, passages)
     })
     .await?;
-    app.store.add_document(&topic, &name, content, &passages?).await?;
+    let id = app.store.add_document(&topic, &name, content, &passages?, replaces).await?;
     app.knowledge.changed.notify_one();
-    Ok(StatusCode::CREATED)
+    Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
 
 /// The original file, only to save: it could be a page that acts for the user.

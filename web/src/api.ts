@@ -292,7 +292,7 @@ export const deleteTopicMember = (key: string, user: string) => call<null>("DELE
 export const listDocuments = (key: string) => call<TopicDocument[]>("GET", `${topicPath(key)}/documents`);
 /** `content` is Base64. A document with the same name is replaced. */
 export const addDocument = (key: string, name: string, content: string) =>
-  call<null>("POST", `${topicPath(key)}/documents`, { name, content });
+  call<{ id: string }>("POST", `${topicPath(key)}/documents`, { name, content });
 export const deleteDocument = (key: string, id: string) => call<null>("DELETE", `${topicPath(key)}/documents/${id}`);
 /** Address of the original file. Only in a browser, which sends the cookie. */
 export const documentUrl = (key: string, id: string) => `${topicPath(key)}/documents/${id}`;
