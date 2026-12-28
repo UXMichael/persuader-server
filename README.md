@@ -11,6 +11,7 @@ servers. Administrators manage the users and their profiles.
 - **Teams and Kanban boards**, any number for each project, see [below](#projects-teams-and-boards)
 - **Desktop app** for Windows, macOS (Apple Silicon) and Linux with the same interface
 - **Sign-in** with GitHub, GitLab, Google and Keycloak
+- **Plugins** in WebAssembly for rules of your own, which check what users save
 - **Extensions** (MCP servers, skills, commands, agent profiles, prompts, hooks) for all users or chosen teams
 - **Knowledge** in topics such as "Tax rules in Europe" that are searched separately (RAG)
 - **Databases**: PostgreSQL, MariaDB, SQL Server and Oracle
@@ -108,6 +109,34 @@ anything in an extension works, also after an update. persuader 0.16.0 (`/extens
 |---|---|
 | `GET /api/v1/extensions` | what the user may get, with contents and fingerprint |
 | `GET /api/v1/extensions/<name>/files` | the files in Base64 |
+
+## Plugins
+
+A plugin adds a rule of your own to the server: it checks what users save and can refuse it with a reason. It is one file,
+a [WebAssembly component](https://component-model.bytecodealliance.org), which administrators upload on the page
+"Plugins", up to 20 MB. A new plugin does nothing until an administrator turns it on. All changes on the page count at
+once on every server, without a restart. Extensions, in contrast, are for the tools, and the server never runs them.
+
+| Event | When | What the plugin gets, besides `settings` and `user` |
+|---|---|---|
+| `save-item` | a work item is created or edited | `project`, `board`, `lanes`, `item`, and `before` when it is edited |
+| `move-item` | a work item goes to another lane | `project`, `board`, `lanes`, `item`, and the lane `to` |
+| `save-profile` | a profile is created or edited | `profile` with `name`, `description` and `config` |
+
+`settings` is the JSON object from the page, `user` has `name` and `admin`, and `lanes` counts the work items in each
+lane before the change. An `item` has `number` (`null` for a new one), `kind`, `title`, `description`, `lane` and
+`assignee_id`.
+
+- A plugin has **no access to files, the network, programs, environment variables or the database**. It sees what it is
+  asked about and can do nothing but refuse.
+- **When a plugin fails, the change is refused:** if it crashes, reports an error or needs more than 2 seconds or 128 MB.
+  The log of the server has the details. Administrators turn the plugin off to go on.
+- The rules also count for administrators. They are not asked for other changes, such as deleting, and not about what is
+  already saved. Two changes at the same moment do not see each other, so a limit can be exceeded by one.
+- While servers are being updated, those before version 0.13.0 do not ask plugins.
+
+The interface is [`plugin.wit`](wit/plugin.wit), which many languages can implement.
+[`examples/wip-limit`](examples/wip-limit) is a complete plugin in Rust that limits the work items in a lane.
 
 ## Knowledge
 

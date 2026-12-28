@@ -1,0 +1,27 @@
+/// A plugin of a persuader-server as a WebAssembly component. It checks what users want to save and can refuse it.
+/// It has no access to files, the network, programs, environment variables or the database.
+package persuader:server-plugin@1.0.0;
+
+interface plugin {
+  record description {
+    /// Small letters, digits and hyphens, at most 64. A new version of the plugin has the same name.
+    name: string,
+    version: string,
+    /// For the administrators, in one sentence.
+    summary: string,
+    /// What it wants to check: `save-item`, `move-item`, `save-profile`. The server refuses a plugin that names
+    /// anything else, because it would not check what its author expects.
+    events: list<string>,
+  }
+
+  /// Called when the plugin is uploaded.
+  describe: func() -> description;
+
+  /// Gets a JSON object, which depends on the event; more keys can be added to it. Returns nothing if all is well,
+  /// or the reason for the user why it is refused. An error, a crash and no answer in time refuse it, too.
+  check: func(event: string, input: string) -> result<option<string>, string>;
+}
+
+world server-plugin {
+  export plugin;
+}

@@ -24,6 +24,7 @@ import { ConnectPage } from "./pages/ConnectPage";
 import { ExtensionsPage } from "./pages/ExtensionsPage";
 import { KnowledgePage } from "./pages/KnowledgePage";
 import { LoginPage } from "./pages/LoginPage";
+import { PluginsPage } from "./pages/PluginsPage";
 import { ProfilesPage } from "./pages/ProfilesPage";
 import { ProjectKnowledge } from "./pages/ProjectKnowledge";
 import { ProvidersPage } from "./pages/ProvidersPage";
@@ -197,6 +198,7 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
     ...(isAdmin
       ? [
           { value: "users", label: t("nav.users") },
+          { value: "plugins", label: t("nav.plugins") },
           { value: "providers", label: t("nav.providers") },
           { value: "system", label: t("nav.system") },
         ]
@@ -219,6 +221,7 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
       return id ? <TopicPage key={id} topicKey={id} isAdmin={isAdmin} /> : <KnowledgePage isAdmin={isAdmin} />;
     }
     if (area === "extensions") return <ExtensionsPage isAdmin={isAdmin} />;
+    if (area === "plugins" && isAdmin) return <PluginsPage />;
     if (area === "providers" && isAdmin) return <ProvidersPage />;
     if (area === "system" && isAdmin) return <SystemPage />;
     if (area === "users" && isAdmin) {

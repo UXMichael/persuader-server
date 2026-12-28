@@ -9,6 +9,7 @@ use crate::{
     App,
     auth::{Active, Admin, Caller},
     error::{ApiError, ApiResult, Issue},
+    plugins::Event,
     pm2::{Phase, Status, UnitKind, UnitRole},
     profiles::check_names,
     store::{
@@ -24,6 +25,7 @@ use axum::{
     routing::{get, post, put},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -527,10 +529,10 @@ pub async fn board_revision(app: &App, caller: &Caller, id: Uuid) -> ApiResult<i
 }
 
 /// A board whose work items the caller may change.
-async fn work_board(app: &App, caller: &Caller, id: Uuid) -> ApiResult<OpenProject> {
-    let (_, open) = open_board(app, caller, id).await?;
+async fn work_board(app: &App, caller: &Caller, id: Uuid) -> ApiResult<(Board, OpenProject)> {
+    let (board, open) = open_board(app, caller, id).await?;
     allowed(open.work)?;
-    Ok(open)
+    Ok((board, open))
 }
 
 #[derive(Serialize)]
@@ -687,6 +689,49 @@ pub fn invalid(issues: Vec<Issue>) -> ApiResult<()> {
     if issues.is_empty() { Ok(()) } else { Err(ApiError::Invalid(issues)) }
 }
 
+/// What a plugin learns about every change of a work item.
+fn plugin_input(caller: &Caller, board: &Board, open: &OpenProject, items: &[WorkItem]) -> Value {
+    let mut lanes = serde_json::Map::new();
+    for item in items {
+        let count = lanes.entry(lane_name(item.lane)).or_insert_with(|| json!(0));
+        *count = json!(count.as_i64().unwrap_or_default() + 1);
+    }
+    json!({
+        "user": { "name": caller.user.name, "admin": caller.user.role == Role::Admin },
+        "project": { "id": open.project.id, "name": open.project.name },
+        "board": { "id": board.id, "name": board.name },
+        // The work items in each lane before the change; lanes without any are left out.
+        "lanes": lanes,
+    })
+}
+
+fn lane_name(lane: Lane) -> String {
+    json!(lane).as_str().unwrap_or_default().to_owned()
+}
+
+fn item_input(item: &WorkItem) -> Value {
+    json!({
+        "number": item.number,
+        "kind": item.kind,
+        "title": item.title,
+        "description": item.description,
+        "lane": item.lane,
+        "assignee_id": item.assignee_id,
+    })
+}
+
+/// `number` is None for a new one.
+fn draft_input(draft: &ItemDraft, number: Option<i64>, lane: Lane) -> Value {
+    json!({
+        "number": number,
+        "kind": draft.kind,
+        "title": draft.title,
+        "description": draft.description,
+        "lane": lane,
+        "assignee_id": draft.assignee_id,
+    })
+}
+
 #[derive(Deserialize)]
 struct NewItem {
     #[serde(flatten)]
@@ -705,8 +750,15 @@ async fn create_item(
     Path(id): Path<Uuid>,
     Json(new): Json<NewItem>,
 ) -> ApiResult<(StatusCode, Json<CreatedItem>)> {
-    let open = work_board(&app, &caller, id).await?;
+    let (board, open) = work_board(&app, &caller, id).await?;
     let draft = check_item(&app, &open, new.draft, None).await?;
+    let input = async || {
+        let items = app.store.items(id).await?;
+        let mut input = plugin_input(&caller, &board, &open, &items);
+        input["item"] = draft_input(&draft, None, new.lane);
+        Ok(input)
+    };
+    app.plugins.check(Event::SaveItem, input).await?;
     let number = app.store.create_item(id, caller.user.id, new.lane, &draft).await?;
     Ok((StatusCode::CREATED, Json(CreatedItem { number })))
 }
@@ -724,10 +776,17 @@ async fn update_item(
     Path((id, number)): Path<(Uuid, i64)>,
     Json(change): Json<ItemChange>,
 ) -> ApiResult<StatusCode> {
-    let open = work_board(&app, &caller, id).await?;
+    let (board, open) = work_board(&app, &caller, id).await?;
     let items = app.store.items(id).await?;
     let item = items.iter().find(|item| item.number == number).ok_or(ApiError::NotFound)?;
     let draft = check_item(&app, &open, change.draft, item.assignee_id).await?;
+    let input = async || {
+        let mut input = plugin_input(&caller, &board, &open, &items);
+        input["item"] = draft_input(&draft, Some(number), item.lane);
+        input["before"] = item_input(item);
+        Ok(input)
+    };
+    app.plugins.check(Event::SaveItem, input).await?;
     app.store.update_item(id, number, change.version, &draft).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -746,7 +805,19 @@ async fn move_item(
     Path((id, number)): Path<(Uuid, i64)>,
     Json(to): Json<Move>,
 ) -> ApiResult<StatusCode> {
-    work_board(&app, &caller, id).await?;
+    let (board, open) = work_board(&app, &caller, id).await?;
+    let items = app.store.items(id).await?;
+    let item = items.iter().find(|item| item.number == number).ok_or(ApiError::NotFound)?;
+    // Another place in the same lane is nothing to check.
+    if item.lane != to.lane {
+        let input = async || {
+            let mut input = plugin_input(&caller, &board, &open, &items);
+            input["item"] = item_input(item);
+            input["to"] = json!(to.lane);
+            Ok(input)
+        };
+        app.plugins.check(Event::MoveItem, input).await?;
+    }
     app.store.move_item(id, number, to.lane, to.before).await?;
     Ok(StatusCode::NO_CONTENT)
 }

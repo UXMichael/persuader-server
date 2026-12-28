@@ -168,6 +168,19 @@ export interface ExtensionFile {
   content: string;
 }
 
+/** Checks what users save, on the server. */
+export interface Plugin {
+  name: string;
+  /** Written by its author, so untrusted. */
+  about: { version: string; summary: string; events: string[] };
+  fingerprint: string;
+  bytes: number;
+  settings: object;
+  active: boolean;
+  version: number;
+  updated_at: string;
+}
+
 export interface Server {
   id: string;
   name: string;
@@ -294,6 +307,16 @@ export const replaceExtension = (name: string, version: number, files: Extension
 export const offerExtension = (name: string, version: number, everyone: boolean, teams: string[]) =>
   call<Extension>("PUT", extensionPath(name), { version, everyone, teams });
 export const deleteExtension = (name: string) => call<null>("DELETE", extensionPath(name));
+
+export const listPlugins = () => call<Plugin[]>("GET", `${v1}/plugins`);
+/** `component` is Base64. */
+export const createPlugin = (component: string) => call<Plugin>("POST", `${v1}/plugins`, { component });
+const pluginPath = (name: string) => `${v1}/plugins/${encodeURIComponent(name)}`;
+export const replacePlugin = (name: string, version: number, component: string) =>
+  call<Plugin>("PUT", `${pluginPath(name)}/component`, { version, component });
+export const updatePlugin = (name: string, version: number, active: boolean, settings: object) =>
+  call<Plugin>("PUT", pluginPath(name), { version, active, settings });
+export const deletePlugin = (name: string) => call<null>("DELETE", pluginPath(name));
 
 /** Only what a choice needs; the pages for teams have their own calls. */
 export const listTeams = () => call<Named[]>("GET", `${v1}/teams`);

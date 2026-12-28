@@ -1,5 +1,5 @@
 import { Badge, Button, Checkbox, CodeBlock, Disclosure, Entry, EntryList, Notice, Panel, Segment } from "@uxmichael/glut";
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import {
   createExtension,
   deleteExtension,
@@ -11,6 +11,7 @@ import {
   type ExtensionFile,
   type Named,
 } from "../api";
+import { FileButton, toBase64, visible } from "../files";
 import { useAction, useFailureText, useLoaded } from "../hooks";
 import { formatBytes, formatDate, useTexts } from "../i18n";
 import { Question } from "../Question";
@@ -19,25 +20,6 @@ import { Question } from "../Question";
 const MAX_BYTES = 20 * 1024 * 1024;
 /** What systems and tools leave in a folder. */
 const LEFT_OUT = [".git", ".DS_Store", "Thumbs.db"];
-/** React does not know this attribute: the user chooses a folder instead of files. */
-const FOLDER = { webkitdirectory: "" };
-
-/** Shows characters that hide something or change the direction of the text: the values come from others. */
-const visible = (text: string) =>
-  text.replace(
-    /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g,
-    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  );
-
-const toBase64 = (file: File) =>
-  new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    // data:<type>;base64,<content>
-    reader.onload = () => resolve((reader.result as string).split(",")[1] ?? "");
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-
 /** The files with their paths in the chosen folder. */
 async function filesOf(chosen: File[]): Promise<ExtensionFile[]> {
   const files: ExtensionFile[] = [];
@@ -83,7 +65,8 @@ export function ExtensionsPage({ isAdmin }: { isAdmin: boolean }) {
       subtitle={t("extensions.subtitle")}
       actions={
         isAdmin && (
-          <FolderButton
+          <FileButton
+            folder
             primary
             label={t("extensions.add")}
             disabled={busy}
@@ -135,44 +118,6 @@ export function ExtensionsPage({ isAdmin }: { isAdmin: boolean }) {
   );
 }
 
-function FolderButton(props: {
-  label: string;
-  name?: string;
-  primary?: boolean;
-  disabled: boolean;
-  onChoose: (files: File[]) => void;
-}) {
-  const { label, name = label, primary, disabled, onChoose } = props;
-  const input = useRef<HTMLInputElement>(null);
-  return (
-    <>
-      <input
-        ref={input}
-        type="file"
-        multiple
-        hidden
-        {...FOLDER}
-        aria-label={name}
-        onChange={(event) => {
-          const chosen = [...(event.target.files ?? [])];
-          // The same folder can be chosen again.
-          event.target.value = "";
-          if (chosen.length > 0) onChoose(chosen);
-        }}
-      />
-      <Button
-        small={!primary}
-        variant={primary ? "primary" : undefined}
-        aria-label={name}
-        disabled={disabled}
-        onClick={() => input.current?.click()}
-      >
-        {label}
-      </Button>
-    </>
-  );
-}
-
 function Offered(props: {
   extension: Extension;
   teams: Named[];
@@ -200,7 +145,8 @@ function Offered(props: {
       actions={
         isAdmin && (
           <>
-            <FolderButton
+            <FileButton
+            folder
               label={t("extensions.replace")}
               name={t("extensions.replaceNamed", { name })}
               disabled={busy}
