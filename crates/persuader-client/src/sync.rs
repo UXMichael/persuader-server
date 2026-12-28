@@ -19,9 +19,12 @@ use std::{
     fs::{self, File},
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use url::Url;
+
+const BUSY: &str = "the documents are being synced already";
+const PATIENCE: Duration = Duration::from_secs(15);
 
 /// A knowledge area and the topic it is connected to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -147,7 +150,7 @@ impl Connections {
         let topics = knowledge::topics(server).await?;
         let topic = topics.into_iter().find(|known| known.key == topic);
         let Topic { id, key, name, .. } = topic.context("there is no such topic, or you may not read it")?;
-        let _lock = self.lock()?;
+        let _lock = self.lock().await?;
         let mut connections = self.list()?;
         if let Some(other) = connections.iter().find(|other| same(&other.area, area)) {
             bail!("the area `{}` is already connected to the topic `{}`", other.area, other.name);
@@ -169,7 +172,7 @@ impl Connections {
 
     /// The documents stay on both sides.
     pub fn disconnect(&self, area: &str) -> Result<()> {
-        let _lock = self.lock()?;
+        let _lock = self.try_lock()?.context(BUSY)?;
         let mut connections = self.list()?;
         let before = connections.len();
         connections.retain(|connection| !same(&connection.area, area));
@@ -185,7 +188,7 @@ impl Connections {
         area: &str,
         choices: &HashMap<String, Choice>,
     ) -> Result<Report> {
-        let _lock = self.lock()?;
+        let _lock = self.lock().await?;
         let mut connections = self.list()?;
         let connection = connections.iter_mut().find(|connection| same(&connection.area, area));
         let connection = connection.with_context(|| format!("the area `{area}` is connected to no topic"))?;
@@ -274,7 +277,20 @@ impl Connections {
         Ok(())
     }
 
-    fn lock(&self) -> Result<Lock> {
+    /// Waits a moment for another sync, such as the one at the start of a tool.
+    async fn lock(&self) -> Result<Lock> {
+        let start = Instant::now();
+        loop {
+            if let Some(lock) = self.try_lock()? {
+                return Ok(lock);
+            }
+            ensure!(start.elapsed() < PATIENCE, BUSY);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// None while another process has it.
+    fn try_lock(&self) -> Result<Option<Lock>> {
         let failed = || format!("could not lock {}", self.file.display());
         fs::create_dir_all(self.file.parent().with_context(failed)?).with_context(failed)?;
         // The file itself is replaced when it is saved.
@@ -282,8 +298,8 @@ impl Connections {
         let file =
             File::options().create(true).truncate(false).write(true).open(path).with_context(failed)?;
         match file.try_lock() {
-            Ok(()) => Ok(Lock(file)),
-            Err(fs::TryLockError::WouldBlock) => bail!("the documents are being synced already"),
+            Ok(()) => Ok(Some(Lock(file))),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
             Err(fs::TryLockError::Error(error)) => Err(error).with_context(failed),
         }
     }
@@ -547,13 +563,17 @@ mod tests {
         assert!(connections.list().is_err());
     }
 
-    #[test]
-    fn only_one_process_syncs_a_directory() {
+    #[tokio::test]
+    async fn only_one_process_syncs_a_directory_and_others_wait() {
         let temp = tempfile::tempdir().unwrap();
         let connections = Connections::new(&temp.path().join("docs"), temp.path());
-        let lock = connections.lock().unwrap();
-        assert!(connections.lock().is_err());
-        drop(lock);
-        connections.lock().unwrap();
+        let lock = connections.lock().await.unwrap();
+        assert!(connections.try_lock().unwrap().is_none());
+        let free = async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            drop(lock);
+        };
+        let (next, ()) = tokio::join!(connections.lock(), free);
+        next.unwrap();
     }
 }
