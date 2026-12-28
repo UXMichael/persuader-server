@@ -30,6 +30,11 @@ body {
   height: 56px;
 }
 
+/* The app's logo takes the place of Glut's neutral square. */
+.g-nav__brand:has(.brand-mark)::before {
+  content: none;
+}
+
 .nav-end {
   display: flex;
   flex-wrap: wrap;

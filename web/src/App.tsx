@@ -94,7 +94,7 @@ export function App() {
           <SignedIn {...state} onReload={load} onLeave={leave} onLeaveServer={leaveServer} />
         ) : (
           <>
-            <NavBar brand={t("brand")} label={t("nav.label")}>
+            <NavBar brand={<Brand />} label={t("nav.label")}>
               <div className="nav-end">
                 <LanguageSelect />
               </div>
@@ -110,6 +110,17 @@ export function App() {
         )}
       </div>
     </LabelsProvider>
+  );
+}
+
+/** The logo and the name of the app in the header. */
+function Brand() {
+  const t = useTexts();
+  return (
+    <>
+      <img className="brand-mark" src="/app-icon.svg" alt="" width={28} height={28} />
+      {t("brand")}
+    </>
   );
 }
 
@@ -221,7 +232,7 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
   return (
     <>
       <NavBar
-        brand={t("brand")}
+        brand={<Brand />}
         label={t("nav.label")}
         items={isActive ? items : []}
         value={area === "connect" ? null : (projectArea ?? area)}

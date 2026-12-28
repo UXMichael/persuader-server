@@ -392,3 +392,15 @@ test("projects and their boards are pages of the shared package", async () => {
   await user.click(screen.getByRole("button", { name: "Projekte" }));
   expect(await screen.findByRole("button", { name: "Neues Projekt" })).toBeTruthy();
 });
+
+test("the header shows the logo, signed in or not", async () => {
+  const logo = async () => (await screen.findByText("persuader server")).querySelector("img")?.getAttribute("src");
+  const { unmount } = render(<App />);
+  await screen.findByRole("button", { name: "Sign out" });
+  expect(await logo()).toBe("/app-icon.svg");
+  unmount();
+  signedOut();
+  render(<App />);
+  await screen.findByRole("button", { name: "Continue with Keycloak" });
+  expect(await logo()).toBe("/app-icon.svg");
+});
