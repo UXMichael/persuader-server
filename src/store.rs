@@ -5,6 +5,7 @@ mod extensions;
 mod knowledge;
 mod plugins;
 mod projects;
+mod settings;
 mod units;
 
 pub use extensions::*;
@@ -81,7 +82,7 @@ pub struct Account {
     pub subject: String,
     pub login: String,
     pub name: String,
-    /// Only an address that the provider has confirmed.
+    /// Only an address that the provider or the administrator of its directory has confirmed.
     pub email: Option<String>,
 }
 

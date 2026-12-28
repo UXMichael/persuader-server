@@ -1,5 +1,7 @@
 /target
 /.env
+/.env.*.old
+/instance-*/
 node_modules/
 /web/dist/
 /desktop/gen/

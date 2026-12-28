@@ -7,6 +7,7 @@ use crate::{
     backup,
     config::{Options, UpdateOptions},
     db::{Db, migrate},
+    secret::hex,
 };
 use anyhow::{Context, Result, bail, ensure};
 use flate2::read::GzDecoder;
@@ -210,10 +211,6 @@ async fn download(release: &Release) -> Result<Vec<u8>> {
     let archive = answer.bytes().await.context("could not load the new version")?;
     ensure!(hex(&Sha256::digest(&archive)) == expected.to_lowercase(), "{name} has a wrong checksum");
     Ok(archive.into())
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Takes only the program out of the archive, wherever it is in there.

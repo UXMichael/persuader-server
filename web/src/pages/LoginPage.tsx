@@ -2,6 +2,7 @@ import { Button, Notice, Panel } from "@uxmichael/glut";
 import { goTo, loginUrl, type Provider } from "../api";
 import { useAddress } from "../hooks";
 import { useTexts, type Key } from "../i18n";
+import { hasClaim } from "./ClaimPage";
 
 const ERRORS: Record<string, Key> = {
   login_expired: "login.error.login_expired",
@@ -22,6 +23,7 @@ export function LoginPage({ providers }: { providers: Provider[] }) {
       <div className="stack">
         {error && <Notice kind="danger" title={t(ERRORS[error] ?? "login.error.login_failed")} />}
         {address.pathname === "/connect" && !error && <Notice kind="info" title={t("login.forTool")} />}
+        {hasClaim() && <Notice kind="info" title={t("claim.signIn")} />}
         {providers.map(({ id, label, ready }) => (
           <Button key={id} disabled={!ready} onClick={() => goTo(loginUrl(id, returnTo))}>
             {t("login.with", { provider: label })}

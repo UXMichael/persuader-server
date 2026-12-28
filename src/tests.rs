@@ -371,6 +371,52 @@ async fn fake_github(verified: bool) -> String {
     format!("http://{address}")
 }
 
+/// Stands in for Entra ID with one tenant, `contoso`, that calls itself by its id. It uses the code as the nonce.
+pub async fn fake_entra() -> String {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+    let part = |bytes: &[u8]| URL_SAFE_NO_PAD.encode(bytes);
+    let key = SigningKey::from_slice(&[7; 32]).unwrap();
+    let point = key.verifying_key().to_sec1_point(false);
+    let keys = json!({ "keys": [{ "kty": "EC", "crv": "P-256", "use": "sig", "kid": "1",
+        "x": part(point.x().unwrap()), "y": part(point.y().unwrap()) }] });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let issuer = format!("{address}/tenant-id/v2.0");
+    let discovery = json!({
+        "issuer": issuer, "jwks_uri": format!("{address}/keys"), "token_endpoint": format!("{address}/token"),
+        "authorization_endpoint": format!("{address}/authorize"), "response_types_supported": ["code"],
+        "subject_types_supported": ["pairwise"], "id_token_signing_alg_values_supported": ["ES256"],
+    });
+    let token = post(move |headers: HeaderMap, body: String| async move {
+        let form: std::collections::HashMap<_, _> =
+            url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
+        let basic = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode("id:entra-secret"));
+        let right = headers.get(header::AUTHORIZATION).is_some_and(|sent| sent == basic.as_str())
+            || form.get("client_secret").is_some_and(|secret| secret == "entra-secret");
+        if !right {
+            return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "invalid_client" })));
+        }
+        let now = chrono::Utc::now().timestamp();
+        let claims = json!({ "iss": issuer, "aud": "id", "iat": now, "exp": now + 60, "sub": "s1",
+            "nonce": form.get("code"), "name": "Ada Admin", "email": "admin@example.com",
+            "preferred_username": "ada@contoso.example" });
+        let head = part(json!({ "alg": "ES256", "kid": "1" }).to_string().as_bytes());
+        let signed = format!("{head}.{}", part(claims.to_string().as_bytes()));
+        let signature: Signature = key.sign(signed.as_bytes());
+        let id_token = format!("{signed}.{}", part(&signature.to_bytes()));
+        (StatusCode::OK, Json(json!({ "access_token": "a", "token_type": "Bearer", "id_token": id_token })))
+    });
+    let page = get(move || async move { Json(discovery) });
+    let entra = Router::new()
+        .route("/tenant-id/v2.0/.well-known/openid-configuration", page.clone())
+        .route("/contoso/v2.0/.well-known/openid-configuration", page)
+        .route("/keys", get(move || async move { Json(keys) }))
+        .route("/token", token);
+    tokio::spawn(async move { axum::serve(listener, entra).await });
+    address
+}
+
 /// Starts a sign-in and returns its state and cookie.
 async fn start(app: &App, path: &str) -> (String, String) {
     let answer = read(app, path, "").await;
@@ -408,6 +454,44 @@ async fn github_signs_in_and_makes_the_configured_admin_one() {
         "/"
     );
     assert_eq!(first.store.users().await.unwrap().len(), 1);
+}
+
+/// Signs in with Entra ID and returns the cookie of the session.
+async fn entra_session(app: &App) -> String {
+    let answer = read(app, "/auth/login/entra", "").await;
+    let url = Url::parse(answer.location()).unwrap();
+    let value = |name: &str| url.query_pairs().find(|(key, _)| key == name).unwrap().1.into_owned();
+    let path = format!("/auth/callback/entra?code={}&state={}", value("nonce"), value("state"));
+    let done = read(app, &path, &answer.cookies()).await;
+    assert_eq!(done.location(), "/");
+    done.cookies()
+}
+
+#[tokio::test]
+async fn entra_signs_in_and_only_the_link_of_the_setup_makes_an_admin() {
+    let db = ready().await;
+    let url = format!("{}/tenant-id/v2.0", fake_entra().await);
+    let mut options =
+        Options::for_test(&["--admins", "admin@example.com", "--entra", "true", "--entra-url", &url]);
+    options.entra.client_id = "id".into();
+    options.entra.client_secret = "entra-secret".into();
+    let app = App::new(Store::new(db.clone()), options).unwrap();
+    let ada = entra_session(&app).await;
+    let me = read(&app, "/api/v1/me", &ada).await.body;
+    // The address is shown, but it makes nobody an administrator.
+    assert_eq!((&me["email"], &me["state"]), (&json!("admin@example.com"), &json!("pending")));
+
+    let claim = async |token: &str| {
+        send(&app, Method::POST, "/api/v1/me/admin", &ada, json!({ "token": token })).await.status
+    };
+    assert_eq!(claim("wrong").await, StatusCode::BAD_REQUEST);
+    let (first, second) =
+        (app.store.new_admin_claim().await.unwrap(), app.store.new_admin_claim().await.unwrap());
+    assert_eq!(claim(&first).await, StatusCode::BAD_REQUEST);
+    assert_eq!(claim(&second).await, StatusCode::NO_CONTENT);
+    let me = read(&app, "/api/v1/me", &ada).await.body;
+    assert_eq!((&me["role"], &me["state"]), (&json!("admin"), &json!("active")));
+    assert_eq!(claim(&second).await, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

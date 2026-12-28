@@ -181,3 +181,55 @@ p.muted,
 .contents dd {
   margin: var(--space-1) 0 0;
 }
+
+/* The setup: forms that are wider than the sign-in and narrower than the pages. */
+.page--form {
+  max-width: 900px;
+}
+
+.heading {
+  margin: 0;
+}
+
+.page--form header .muted {
+  margin: var(--space-1) 0 0;
+}
+
+.bare {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: var(--space-4);
+  align-items: start;
+}
+
+.columns > * {
+  min-width: 0;
+}
+
+.columns .g-input {
+  box-sizing: border-box;
+  width: 100%;
+}
+
+@media (min-width: 560px) {
+  .columns--wide-first {
+    grid-template-columns: 1fr 120px;
+  }
+}
+
+.field-name {
+  display: block;
+  margin-bottom: var(--space-2);
+  font-weight: 600;
+}
+
+.link-button {
+  justify-self: start;
+  text-decoration: none;
+}

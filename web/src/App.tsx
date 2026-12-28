@@ -1,4 +1,4 @@
-import { Badge, Button, LabelsProvider, NavBar, Notice, Panel, Select } from "@uxmichael/glut";
+import { Badge, Button, LabelsProvider, NavBar, Notice, Panel } from "@uxmichael/glut";
 import { areaOf, isWide, ProjectPages, ProjectsProvider, type ProjectsContext } from "@uxmichael/persuader-projects";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -18,8 +18,10 @@ import {
   type ProjectWithTopics,
 } from "./api";
 import { asFailure, navigate, useAddress, useFailureText } from "./hooks";
-import { LANGUAGES, setLanguage, useLanguage, useTexts, type Language } from "./i18n";
+import { Brand, LanguageSelect } from "./Header";
+import { useLanguage, useTexts } from "./i18n";
 import { AccountPage } from "./pages/AccountPage";
+import { ClaimPage, hasClaim } from "./pages/ClaimPage";
 import { ConnectPage } from "./pages/ConnectPage";
 import { ExtensionsPage } from "./pages/ExtensionsPage";
 import { KnowledgePage } from "./pages/KnowledgePage";
@@ -115,17 +117,6 @@ export function App() {
   );
 }
 
-/** The logo and the name of the app in the header. */
-function Brand() {
-  const t = useTexts();
-  return (
-    <>
-      <img className="brand-mark" src="/app-icon.svg" alt="" width={28} height={28} />
-      {t("brand")}
-    </>
-  );
-}
-
 function Failed(props: { failure: ApiFailure; onRetry: () => void; onLeaveServer?: () => void }) {
   const t = useTexts();
   const word = useFailureText();
@@ -139,25 +130,6 @@ function Failed(props: { failure: ApiFailure; onRetry: () => void; onLeaveServer
         </Button>
       </div>
     </Panel>
-  );
-}
-
-function LanguageSelect() {
-  const t = useTexts();
-  return (
-    <Select
-      quiet
-      aria-label={t("language")}
-      title={t("language")}
-      value={document.documentElement.lang}
-      onChange={(event) => setLanguage(event.target.value as Language)}
-    >
-      {Object.entries(LANGUAGES).map(([id, name]) => (
-        <option key={id} value={id}>
-          {name}
-        </option>
-      ))}
-    </Select>
   );
 }
 
@@ -207,6 +179,7 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
   ];
 
   const page = () => {
+    if (hasClaim() && !isAdmin) return <ClaimPage me={me} onDone={onReload} onLeave={onLeave} />;
     if (!isActive) return <Waiting me={me} onRetry={onReload} />;
     if (area === "connect" && !isDesktop) return <ConnectPage me={me} parameters={address.searchParams} />;
     if (projectArea) {

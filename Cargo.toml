@@ -1,6 +1,6 @@
 [package]
 name = "persuader-server"
-version = "0.13.0"
+version = "0.14.0"
 edition = "2024"
 # Required by LanceDB in persuader-knowledge.
 rust-version = "1.95"
@@ -14,6 +14,8 @@ publish = false
 bundled-web = ["dep:mime_guess", "dep:rust-embed"]
 
 [dependencies]
+# Encrypts the client secrets in the database.
+aes-gcm = "0.11"
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
@@ -29,6 +31,8 @@ mime_guess = { version = "2", optional = true }
 # SQL Server: the driver of Microsoft, on which mssql-rs is built; its errors come from there.
 mssql-rs = "0.5"
 mssql-tds = { version = "0.5", default-features = false }
+# Opens the browser for the setup.
+open = "5"
 openidconnect = "4"
 # Oracle: the driver of Oracle in pure Rust, which needs no Oracle client. There is no final release yet.
 oracledb = "=26.0.0-beta.7"
