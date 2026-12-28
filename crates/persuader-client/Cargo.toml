@@ -1,6 +1,6 @@
 [package]
 name = "persuader-client"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "Signs a persuader tool in to a persuader-server and sends its requests"
 license = "Apache-2.0"
@@ -11,6 +11,7 @@ publish = false
 anyhow = "1"
 persuader-package = { path = "../persuader-package" }
 base64 = "0.22"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 httpdate = "1"
 keyring = "4.2"
 p256 = "0.14"
@@ -20,7 +21,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 tempfile = "3"
-tokio = { version = "1", features = ["io-util", "net", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "sync", "time"] }
+# Only the frames: reqwest connects, with the same rules for TLS and tokens as for every other request.
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 url = { version = "2", features = ["serde"] }
 
 [dev-dependencies]

@@ -23,6 +23,7 @@ src/                  the server (axum)
   api.rs              JSON interface below /api/v1
   profiles.rs         checks a profile against the config schema of persuader
   extensions.rs       extensions that are offered to the tools; read by core/crates/persuader-extensions, never run
+  live.rs             tells clients at once when a board changes: WebSocket `/api/v1/live`
   knowledge/          topics with documents and their search: mod.rs (search, computing vectors), api.rs, text.rs (documents
                       to passages), words.rs (keywords, BM25), embeddings.rs (embedding model), index.rs (LanceDB)
   projects.rs         teams, projects, boards and work items: who may see and change what (`Rights`)
@@ -96,6 +97,9 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   Only an email address that the provider has confirmed can make somebody an administrator.
 - Every request for a project, board or work item goes through `open_project` or `open_board`: who is in none of
   its teams gets "not found". Lanes and kinds are those of `core/crates/persuader-boards`.
+- Whatever changes a board, its items or comments counts up `boards.revision` in the same transaction, before anything
+  else in it, and ends with `commit_boards` (`src/store/projects.rs`). Only so clients hear of it. The messages of
+  `src/live.rs` carry no contents: clients load them, which checks the rights.
 - Accounts of several providers are connected only by the signed-in user, never by the email address.
 - Requests with the session cookie that change something need the header `x-persuader-request`.
 - A profile can name programs (MCP servers) and approval rules. A tool that uses profiles must ask its user before

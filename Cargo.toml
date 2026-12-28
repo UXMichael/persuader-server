@@ -1,6 +1,6 @@
 [package]
 name = "persuader-server"
-version = "0.10.1"
+version = "0.12.0"
 edition = "2024"
 # Required by LanceDB in persuader-knowledge.
 rust-version = "1.95"
@@ -15,7 +15,7 @@ bundled-web = ["dep:mime_guess", "dep:rust-embed"]
 
 [dependencies]
 anyhow = "1"
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -53,7 +53,7 @@ sha2 = "0.10"
 sqlx = { version = "0.9", default-features = false, features = ["chrono", "json", "mysql", "postgres", "runtime-tokio", "tls-rustls-ring-native-roots", "uuid"] }
 tar = { version = "0.4", default-features = false }
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "net", "process", "rt-multi-thread", "signal", "time"] }
+tokio = { version = "1", features = ["macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tower-http = { version = "0.7", features = ["fs", "set-header", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

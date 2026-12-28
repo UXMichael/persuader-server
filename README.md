@@ -176,8 +176,10 @@ that boards of persuader have. Everybody can move, change, assign and comment on
 | Add and remove members, choose leads | all teams | the own team | |
 | Create and delete teams, delete projects | yes | | |
 
-Leads see the names and email addresses of all active users, to find new members. The page of a board asks for the
-changes of others every ten seconds. The agents of persuader do not work on these boards yet; its own boards stay
+Leads see the names and email addresses of all active users, to find new members. A board shows the
+changes of others at once: the server tells every open page over a WebSocket (`/api/v1/live`), also about changes
+that were made at another server with the same database, after half a second at most. Without a connection the page
+asks every ten seconds. The agents of persuader do not work on these boards yet; its own boards stay
 separate until then.
 
 ## Portfolios, programmes and projects after PM²
@@ -315,6 +317,10 @@ persuader.example.com {
     }
 }
 ```
+
+Caddy passes on WebSockets by itself. Other proxies need a setting for `/api/v1/live`, for nginx `proxy_http_version
+1.1` and the headers `Upgrade` and `Connection`; the server says something there every 25 seconds, so a time limit has
+to be longer than that. Connections start only from pages at the public URL.
 
 Set `PERSUADER_SERVER_PUBLIC_URL=https://persuader.example.com` for every server and register the callback addresses
 with it. All servers use the same database, which also holds the sessions, so every server can answer every request

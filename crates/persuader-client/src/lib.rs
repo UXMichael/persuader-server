@@ -7,10 +7,12 @@ pub mod extensions;
 mod key;
 mod keychain;
 pub mod knowledge;
+mod live;
 mod login;
 mod servers;
 
 pub use key::DeviceKey;
+pub use live::LiveConnections;
 pub use login::login;
 pub use servers::{Server, Servers};
 
@@ -61,16 +63,18 @@ fn is_this_computer(url: &Url) -> bool {
 }
 
 fn http() -> Result<reqwest::Client> {
+    // The server may have to read a long document before it answers.
+    builder().timeout(Duration::from_secs(120)).build().context("could not set up the HTTP client")
+}
+
+/// What applies to every connection.
+fn builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         // The token goes to this server and nowhere else.
         .redirect(reqwest::redirect::Policy::none())
         .min_tls_version(tls::Version::TLS_1_3)
         .connect_timeout(Duration::from_secs(20))
-        // The server may have to read a long document before it answers.
-        .timeout(Duration::from_secs(120))
         .user_agent("persuader-client")
-        .build()
-        .context("could not set up the HTTP client")
 }
 
 /// How far the clock of this computer is behind that of the servers, in seconds. Servers accept a proof for a short
@@ -104,6 +108,19 @@ async fn send_with_key(request: RequestBuilder, key: &DeviceKey, token: Option<&
     send().await
 }
 
+/// Sends a request with the token of the user.
+async fn send(server: &Server, request: RequestBuilder) -> Result<Response> {
+    let response = match (&server.token, &server.key) {
+        (Some(token), Some(key)) => {
+            let request = request.header(header::AUTHORIZATION, format!("DPoP {token}"));
+            send_with_key(request, key, Some(token)).await
+        }
+        (Some(token), None) => request.bearer_auth(token).send().await.map_err(Into::into),
+        (None, _) => request.send().await.map_err(Into::into),
+    };
+    response.with_context(|| format!("could not reach {}", server.url))
+}
+
 /// Sends a request to the interface of a server; `path` starts with `/api/v1/`.
 pub async fn request(server: &Server, method: &str, path: &str, body: Option<&Value>) -> Result<Answer> {
     // The address may come from a file that an earlier version has written.
@@ -118,15 +135,7 @@ pub async fn request(server: &Server, method: &str, path: &str, body: Option<&Va
     if let Some(body) = body {
         request = request.json(body);
     }
-    let response = match (&server.token, &server.key) {
-        (Some(token), Some(key)) => {
-            let request = request.header(header::AUTHORIZATION, format!("DPoP {token}"));
-            send_with_key(request, key, Some(token)).await
-        }
-        (Some(token), None) => request.bearer_auth(token).send().await.map_err(Into::into),
-        (None, _) => request.send().await.map_err(Into::into),
-    };
-    let response = response.with_context(|| format!("could not reach {}", server.url))?;
+    let response = send(server, request).await?;
     let status = response.status().as_u16();
     let text = response.text().await?;
     let body = if text.is_empty() {

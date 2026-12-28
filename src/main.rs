@@ -11,6 +11,7 @@ mod db;
 mod error;
 mod extensions;
 mod knowledge;
+mod live;
 mod pm2;
 mod profiles;
 mod projects;
@@ -47,6 +48,7 @@ pub struct App {
     pub options: Arc<Options>,
     pub auth: Arc<auth::Auth>,
     pub knowledge: Arc<knowledge::Knowledge>,
+    pub live: Arc<live::Live>,
 }
 
 impl App {
@@ -54,7 +56,13 @@ impl App {
         options.check()?;
         let auth = auth::Auth::new(options.providers()?)?;
         let knowledge = Arc::new(knowledge::Knowledge::new(store.clone(), &options)?);
-        Ok(Self { store, options: Arc::new(options), auth: Arc::new(auth), knowledge })
+        Ok(Self {
+            store,
+            options: Arc::new(options),
+            auth: Arc::new(auth),
+            knowledge,
+            live: Arc::new(live::Live::new()),
+        })
     }
 }
 
@@ -124,6 +132,8 @@ async fn main() -> Result<()> {
 
     let knowledge = app.knowledge.clone();
     tokio::spawn(async move { knowledge.run().await });
+    let (live, boards) = (app.live.clone(), store.clone());
+    tokio::spawn(async move { live.run(&boards).await });
 
     let listener = tokio::net::TcpListener::bind(listen)
         .await
@@ -177,6 +187,7 @@ fn router(app: App) -> Router {
     let dynamic = api::router()
         .merge(projects::router())
         .merge(units::router())
+        .merge(live::router())
         .merge(knowledge::router())
         .merge(extensions::router())
         .merge(auth::router())
