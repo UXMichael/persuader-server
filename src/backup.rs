@@ -342,10 +342,10 @@ mod tests {
             .await
             .unwrap();
 
-        // Five units and the names of the portfolio and the programmes.
-        assert_eq!(write(&db, &path).await.unwrap(), 9);
+        // Five units, the names of the portfolio and the programmes, and the stamp for the clients.
+        assert_eq!(write(&db, &path).await.unwrap(), 10);
         let copy = empty().await;
-        assert_eq!(restore(&copy, &path).await.unwrap(), 9);
+        assert_eq!(restore(&copy, &path).await.unwrap(), 10);
         let units = Store::new(copy).units().await.unwrap();
         assert_eq!(units.len(), 4);
         for unit in units {
