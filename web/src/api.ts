@@ -1,7 +1,15 @@
 // All calls of the server. In a browser they go there directly, with the cookie of the session. In the desktop
 // app they go through its Rust side, which holds the token, to the chosen server.
-import { invoke, isTauri } from "@tauri-apps/api/core";
-import { createApi, createCall, type Answer, type Project } from "@uxmichael/persuader-projects";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import {
+  connectBrowser,
+  createApi,
+  createCall,
+  createLive,
+  type Answer,
+  type Connect,
+  type Project,
+} from "@uxmichael/persuader-projects";
 
 export { ApiFailure } from "@uxmichael/persuader-projects";
 
@@ -218,6 +226,20 @@ const call = createCall(send);
 export const projectsApi = createApi(call);
 
 const v1 = "/api/v1";
+
+/** In the desktop app its Rust side holds the connection, because of the token. */
+const connectDesktop: Connect = (onText, onEnd) => {
+  const name = crypto.randomUUID();
+  const texts = new Channel<string>(onText);
+  invoke("open_live", { url: chosenServer(), name, texts }).then(onEnd, onEnd);
+  return {
+    send: (text) => void invoke("send_live", { name, text }),
+    close: () => void invoke("close_live", { name }),
+  };
+};
+/** Tells at once when a board changes. */
+export const live = createLive(isDesktop ? connectDesktop : connectBrowser(`${v1}/live`));
+
 export const getInfo = () => call<Info>("GET", `${v1}/info`);
 export const getMe = () => call<Me>("GET", `${v1}/me`);
 export const signOut = () => call<null>("DELETE", `${v1}/session`);
