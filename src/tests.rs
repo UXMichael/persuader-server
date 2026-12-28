@@ -1281,6 +1281,77 @@ async fn clients_of_all_servers_hear_of_changes_at_once() {
 }
 
 #[tokio::test]
+async fn the_overview_tells_of_every_change_around_the_boards() {
+    let db = ready().await;
+    let (app, url) = served(&db, &[]).await;
+    let (other, other_url) = served(&db, &[]).await;
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let (bob_id, bob) = user(&app, "bob", Role::User).await;
+    let (near, mut near_news) = hear(connect(&app, &url, &bob).await);
+    let (far, mut far_news) = hear(connect(&other, &other_url, &bob).await);
+    let overview = Some(json!({ "type": "overview" }));
+    for (connection, news) in [(&near, &mut near_news), (&far, &mut far_news)] {
+        assert_eq!(next(news).await, Some(json!({ "type": "alive" })));
+        connection.send("test", json!({ "type": "watch", "boards": [], "overview": true }).to_string());
+        assert_eq!(next(news).await, overview);
+    }
+    let mut told = async |what: &str| {
+        for news in [&mut near_news, &mut far_news] {
+            assert_eq!(next(news).await, overview, "{what}");
+            // A server that has just started to look can tell it twice.
+            while tokio::time::timeout(Duration::from_millis(100), news.recv()).await.is_ok() {}
+        }
+    };
+
+    let portfolio =
+        create(&app, "/api/v1/units", &admin, json!({ "kind": "portfolio", "name": "Digital" })).await;
+    told("a new portfolio").await;
+    let unit = format!("/api/v1/units/{portfolio}");
+    let team = create(&app, "/api/v1/teams", &admin, json!({ "name": "Web" })).await;
+    told("a new team").await;
+    let new = json!({ "name": "Shop", "teams": [team], "parent_id": portfolio });
+    let project = create(&app, "/api/v1/projects", &admin, new).await;
+    told("a new project").await;
+    let board =
+        create(&app, &format!("/api/v1/projects/{project}/boards"), &admin, json!({ "name": "Sprint" }))
+            .await;
+    told("a new board").await;
+    let evaluate =
+        json!({ "step": "evaluate", "status": "identified", "phase": "initiating", "note": "good" });
+    let changes = [
+        (Method::PUT, unit.clone(), json!({ "name": "Digital 2", "description": "", "version": 1 })),
+        (Method::PUT, format!("{unit}/roles/pfm/{bob_id}"), Value::Null),
+        (Method::DELETE, format!("{unit}/roles/pfm/{bob_id}"), Value::Null),
+        (Method::POST, format!("/api/v1/units/{project}/steps"), evaluate),
+        (Method::PUT, format!("/api/v1/teams/{team}"), json!({ "name": "Web 2", "version": 1 })),
+        (Method::PUT, format!("/api/v1/teams/{team}/members/{bob_id}"), json!({ "role": "member" })),
+        (Method::PUT, format!("/api/v1/teams/{team}/members/{bob_id}"), json!({ "role": "lead" })),
+        (Method::DELETE, format!("/api/v1/teams/{team}/members/{bob_id}"), Value::Null),
+        (
+            Method::POST,
+            format!("/api/v1/boards/{board}/items"),
+            json!({ "kind": "task", "title": "one", "lane": "ready" }),
+        ),
+        (Method::DELETE, format!("/api/v1/boards/{board}"), Value::Null),
+        (Method::DELETE, format!("/api/v1/projects/{project}"), Value::Null),
+        (Method::DELETE, unit, Value::Null),
+    ];
+    for (method, path, body) in changes {
+        let answer = send(&app, method, &path, &admin, body).await;
+        assert!(answer.status.is_success(), "{path}: {}", answer.body);
+        told(&path).await;
+    }
+
+    // Whoever does not ask for it hears nothing.
+    near.send("test", json!({ "type": "watch", "boards": [] }).to_string());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    create(&app, "/api/v1/teams", &admin, json!({ "name": "App" })).await;
+    assert_eq!(next(&mut far_news).await, overview);
+    let quiet = tokio::time::timeout(Duration::from_millis(700), near_news.recv()).await;
+    assert!(quiet.is_err(), "{quiet:?}");
+}
+
+#[tokio::test]
 async fn only_pages_of_the_server_get_a_live_connection_with_the_cookie() {
     let db = ready().await;
     let (app, url) = served(&db, &[]).await;

@@ -273,11 +273,11 @@ that boards of persuader have. Everybody can move, change, assign and comment on
 | Add and remove members, choose leads | all teams | the own team | |
 | Create and delete teams, delete projects | yes | | |
 
-Leads see the names and email addresses of all active users, to find new members. A board shows the
-changes of others at once: the server tells every open page over a WebSocket (`/api/v1/live`), also about changes
-that were made at another server with the same database, after half a second at most. Without a connection the page
-asks every ten seconds. The agents of persuader do not work on these boards yet; its own boards stay
-separate until then.
+Leads see the names and email addresses of all active users, to find new members. Boards, projects, portfolios,
+documents and teams show the changes of others at once: the server tells every open page over a WebSocket
+(`/api/v1/live`), also about changes that were made at another server with the same database, after half a second at
+most. Without a connection the page asks every ten seconds. The agents of persuader do not work on these boards yet;
+its own boards stay separate until then.
 
 ## Portfolios, programmes and projects after PM²
 
