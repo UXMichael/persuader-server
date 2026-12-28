@@ -275,6 +275,7 @@ impl Store {
         const SQL: &str = "INSERT INTO teams (id, name, description) VALUES ($1, $2, $3)";
         let id = Uuid::new_v4();
         self.db.execute(SQL, values![id, name, description]).await.map_err(name_taken)?;
+        self.tell().await;
         Ok(id)
     }
 
@@ -282,7 +283,9 @@ impl Store {
         const SQL: &str = "UPDATE teams SET name = $3, description = $4, version = version + 1
                            WHERE id = $1 AND version = $2";
         let changed = self.db.execute(SQL, values![id, version, name, description]).await;
-        current(changed.map_err(name_taken)?)
+        current(changed.map_err(name_taken)?)?;
+        self.tell().await;
+        Ok(())
     }
 
     pub async fn delete_team(&self, id: Uuid) -> ApiResult<()> {
@@ -294,7 +297,7 @@ impl Store {
             )
             .await?;
         found(transaction.execute("DELETE FROM teams WHERE id = $1", values![id]).await?)?;
-        self.commit_boards(transaction).await?;
+        self.commit(transaction).await?;
         Ok(())
     }
 
@@ -306,19 +309,22 @@ impl Store {
                               SELECT t.id, u.id, $3 FROM teams t CROSS JOIN users u
                               WHERE t.id = $1 AND u.id = $2 AND u.state = 'active'";
         let values = values![team, user, role];
-        if self.db.execute(UPDATE, values.clone()).await? > 0 {
-            return Ok(());
+        if self.db.execute(UPDATE, values.clone()).await? == 0 {
+            match self.db.execute(INSERT, values.clone()).await {
+                // Another request has just added the user, or the user is a member but not active.
+                Err(error) if error.is_unique_violation() => found(self.db.execute(UPDATE, values).await?)?,
+                added => found(added?)?,
+            }
         }
-        match self.db.execute(INSERT, values.clone()).await {
-            // Another request has just added the user, or the user is a member but not active.
-            Err(error) if error.is_unique_violation() => found(self.db.execute(UPDATE, values).await?),
-            added => found(added?),
-        }
+        self.tell().await;
+        Ok(())
     }
 
     pub async fn remove_member(&self, team: Uuid, user: Uuid) -> ApiResult<()> {
         const SQL: &str = "DELETE FROM team_members WHERE team_id = $1 AND user_id = $2";
-        found(self.db.execute(SQL, values![team, user]).await?)
+        found(self.db.execute(SQL, values![team, user]).await?)?;
+        self.tell().await;
+        Ok(())
     }
 
     // Projects
@@ -358,7 +364,7 @@ impl Store {
         for team in teams {
             add_team(&mut transaction, id, *team).await?;
         }
-        transaction.commit().await?;
+        self.commit(transaction).await?;
         Ok(id)
     }
 
@@ -399,7 +405,7 @@ impl Store {
         // They show the name and the people of the project.
         const SEEN: &str = "UPDATE boards SET revision = revision + 1 WHERE project_id = $1";
         transaction.execute(SEEN, values![id]).await?;
-        self.commit_boards(transaction).await?;
+        self.commit(transaction).await?;
         Ok(())
     }
 
@@ -407,7 +413,7 @@ impl Store {
         let mut transaction = self.db.begin().await?;
         found(transaction.execute("DELETE FROM projects WHERE id = $1", values![id]).await?)?;
         transaction.execute("DELETE FROM units WHERE id = $1", values![id]).await?;
-        self.commit_boards(transaction).await?;
+        self.commit(transaction).await?;
         Ok(())
     }
 
@@ -434,6 +440,7 @@ impl Store {
         const SQL: &str = "INSERT INTO boards (id, project_id, name, team_id) VALUES ($1, $2, $3, $4)";
         let id = Uuid::new_v4();
         self.db.execute(SQL, values![id, project, name, team]).await.map_err(name_taken)?;
+        self.tell().await;
         Ok(id)
     }
 
@@ -449,13 +456,13 @@ impl Store {
                            WHERE id = $1 AND version = $2";
         let changed = self.db.execute(SQL, values![id, version, name, team]).await;
         current(changed.map_err(name_taken)?)?;
-        self.boards_changed.notify_one();
+        self.tell().await;
         Ok(())
     }
 
     pub async fn delete_board(&self, id: Uuid) -> ApiResult<()> {
         found(self.db.execute("DELETE FROM boards WHERE id = $1", values![id]).await?)?;
-        self.boards_changed.notify_one();
+        self.tell().await;
         Ok(())
     }
 
@@ -471,13 +478,6 @@ impl Store {
             }
         }
         Ok(revisions)
-    }
-
-    /// Commits a change of boards and lets this server tell its clients at once; the others look by themselves.
-    async fn commit_boards(&self, transaction: Transaction) -> db::Result<()> {
-        transaction.commit().await?;
-        self.boards_changed.notify_one();
-        Ok(())
     }
 
     // Work items
@@ -519,7 +519,7 @@ impl Store {
                 values![board, number, kind, title, description, lane, position, assignee_id, author],
             )
             .await?;
-        self.commit_boards(transaction).await?;
+        self.commit(transaction).await?;
         Ok(number)
     }
 
@@ -538,7 +538,7 @@ impl Store {
         let mut transaction = self.db.begin().await?;
         touch(&mut transaction, board).await?;
         current(transaction.execute(SQL, values).await?)?;
-        self.commit_boards(transaction).await?;
+        self.commit(transaction).await?;
         Ok(())
     }
 
@@ -581,7 +581,7 @@ impl Store {
                  lane = $3
              WHERE board_id = $1 AND item_number = $2";
         found(transaction.execute(SQL, values![board, number, lane, position]).await?)?;
-        self.commit_boards(transaction).await?;
+        self.commit(transaction).await?;
         Ok(())
     }
 
@@ -590,7 +590,7 @@ impl Store {
         let mut transaction = self.db.begin().await?;
         touch(&mut transaction, board).await?;
         found(transaction.execute(SQL, values![board, number]).await?)?;
-        self.commit_boards(transaction).await?;
+        self.commit(transaction).await?;
         Ok(())
     }
 
@@ -608,7 +608,7 @@ impl Store {
         let mut transaction = self.db.begin().await?;
         touch(&mut transaction, board).await?;
         found(transaction.execute(SQL, values![Uuid::new_v4(), board, number, author, text]).await?)?;
-        self.commit_boards(transaction).await?;
+        self.commit(transaction).await?;
         Ok(())
     }
 }

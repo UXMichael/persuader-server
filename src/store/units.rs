@@ -225,7 +225,7 @@ impl Store {
         let mut transaction = self.db.begin().await?;
         insert(&mut transaction, id, kind, parent, status).await?;
         transaction.execute(&sql, values![id, name, description]).await.map_err(name_taken)?;
-        transaction.commit().await?;
+        self.commit(transaction).await?;
         Ok(id)
     }
 
@@ -248,7 +248,7 @@ impl Store {
         if let Some((parent, status)) = place {
             put_in_place(&mut transaction, unit.id, parent, status).await?;
         }
-        transaction.commit().await?;
+        self.commit(transaction).await?;
         Ok(())
     }
 
@@ -259,7 +259,7 @@ impl Store {
         let mut transaction = self.db.begin().await?;
         transaction.execute("UPDATE units SET parent_id = NULL WHERE parent_id = $1", values![id]).await?;
         found(transaction.execute("DELETE FROM units WHERE id = $1", values![id]).await?)?;
-        transaction.commit().await?;
+        self.commit(transaction).await?;
         Ok(())
     }
 
@@ -277,13 +277,15 @@ impl Store {
             transaction.execute(SQL, values![unit, role, user]).await?;
         }
         found(transaction.execute(INSERT, values![unit, role, user]).await?)?;
-        transaction.commit().await?;
+        self.commit(transaction).await?;
         Ok(())
     }
 
     pub async fn remove_role(&self, unit: Uuid, role: UnitRole, user: Uuid) -> ApiResult<()> {
         const SQL: &str = "DELETE FROM unit_roles WHERE unit_id = $1 AND role = $2 AND user_id = $3";
-        found(self.db.execute(SQL, values![unit, role, user]).await?)
+        found(self.db.execute(SQL, values![unit, role, user]).await?)?;
+        self.tell().await;
+        Ok(())
     }
 
     /// Takes a unit from where the user has seen it to `to`. Fails when it is somewhere else by now.
@@ -303,7 +305,7 @@ impl Store {
         let values = values![unit.id, unit.status, unit.phase, to.status, before, to.phase, priority];
         current(transaction.execute(SQL, values).await?)?;
         note(&mut transaction, unit.id, to, None, decision).await?;
-        transaction.commit().await?;
+        self.commit(transaction).await?;
         Ok(())
     }
 
@@ -366,7 +368,7 @@ impl Store {
             let values = values![unit, artefact, version, content, author];
             current(transaction.execute(UPDATE, values).await?)?;
         }
-        transaction.commit().await?;
+        self.commit(transaction).await?;
         Ok(())
     }
 
@@ -407,7 +409,7 @@ impl Store {
             transaction.execute(APPROVE, values![unit.id, artefact, decision.user]).await?;
         }
         note(&mut transaction, unit.id, unit.progress(), Some(artefact), decision).await?;
-        transaction.commit().await?;
+        self.commit(transaction).await?;
         Ok(())
     }
 }

@@ -252,18 +252,35 @@ pub enum Linked {
 #[derive(Clone)]
 pub struct Store {
     db: Db,
-    /// Wakes `live` after a change of a board.
-    boards_changed: Arc<Notify>,
+    /// Wakes `live` after a change that it tells the clients.
+    news: Arc<Notify>,
 }
 
 impl Store {
     pub fn new(db: Db) -> Self {
-        Self { db, boards_changed: Arc::default() }
+        Self { db, news: Arc::default() }
     }
 
-    /// Waits until a board is changed through this store.
-    pub async fn boards_changed(&self) {
-        self.boards_changed.notified().await;
+    /// Waits until something that clients watch is changed through this store.
+    pub async fn news(&self) {
+        self.news.notified().await;
+    }
+
+    /// Ends a change of what clients watch, and tells them.
+    async fn commit(&self, transaction: Transaction) -> db::Result<()> {
+        transaction.commit().await?;
+        self.tell().await;
+        Ok(())
+    }
+
+    /// Lets clients hear of a change that is in the database already: those of this server at once, the others
+    /// when their servers look the next time.
+    async fn tell(&self) {
+        // The change itself has succeeded. Clients that do not hear of it see it a little later.
+        if let Err(error) = self.new_stamp().await {
+            tracing::warn!("could not tell the clients about a change: {error}");
+        }
+        self.news.notify_one();
     }
 
     pub fn db(&self) -> &Db {
@@ -404,7 +421,7 @@ impl Store {
             transaction.execute("DELETE FROM sessions WHERE user_id = $1", values![id]).await?;
             transaction.execute("DELETE FROM device_grants WHERE user_id = $1", values![id]).await?;
         }
-        transaction.commit().await?;
+        self.commit(transaction).await?;
         Ok(user)
     }
 
@@ -412,7 +429,7 @@ impl Store {
         let mut transaction = self.db.begin().await?;
         projects::forget_user(&mut transaction, id).await?;
         found(transaction.execute("DELETE FROM users WHERE id = $1", values![id]).await?)?;
-        transaction.commit().await?;
+        self.commit(transaction).await?;
         Ok(())
     }
 

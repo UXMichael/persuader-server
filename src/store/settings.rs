@@ -15,6 +15,8 @@ use uuid::Uuid;
 
 const SERVER: &str = "server";
 const ADMIN_CLAIM: &str = "admin_claim";
+/// Another value after every change that clients watch, see `src/live.rs`.
+const STAMP: &str = "stamp";
 const ADMIN_CLAIM_VALID: Duration = Duration::hours(1);
 
 #[derive(Serialize, Deserialize)]
@@ -32,6 +34,16 @@ impl Store {
 
     pub async fn save_settings(&self, settings: &Settings) -> Result<()> {
         Ok(self.save_setting(SERVER, &serde_json::to_value(settings)?).await?)
+    }
+
+    /// Something new whenever teams, portfolios, programmes, projects, their boards or their people have changed.
+    pub async fn stamp(&self) -> Result<Option<Value>> {
+        self.setting(STAMP).await
+    }
+
+    /// A random value instead of a counter: it needs no lock and no transaction, whoever writes last.
+    pub(super) async fn new_stamp(&self) -> db::Result<()> {
+        self.save_setting(STAMP, &Value::String(Uuid::new_v4().to_string())).await
     }
 
     async fn setting(&self, name: &str) -> Result<Option<Value>> {
