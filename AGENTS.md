@@ -16,8 +16,10 @@ Zum entwickeln wird ein Keycloak als docker container verwendet.
 ```
 src/                  the server (axum)
   main.rs             start, router, headers
-  config.rs           options: command line, PERSUADER_SERVER_* or .env; client secrets from the environment only
-  auth/mod.rs         sign-in at a provider and the way back; oidc.rs (GitLab, Google, Keycloak), github.rs (OAuth 2.0),
+  config.rs           options: command line, PERSUADER_SERVER_* or .env; client secrets never on the command line
+  settings.rs         what all servers share, saved in the database by the setup; client secrets are encrypted
+  setup/              `persuader-server setup`: installs a server with a page in the browser (web/src/setup)
+  auth/mod.rs         sign-in at a provider and the way back; oidc.rs (GitLab, Google, Keycloak, Entra ID), github.rs (OAuth 2.0),
                       session.rs (who sends a request: `Caller`, `Active`, `Admin`), device.rs (sign-in of tools),
                       proof.rs (device keys: checks the signature of a request, DPoP)
   api.rs              JSON interface below /api/v1
@@ -99,6 +101,10 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   bound to a device key: never accept it without a proof, whatever the options say.
 - What `docker/caddy/Caddyfile` passes on is reachable from the internet: never the admin console, Mailpit or the
   database. `compose.public.yaml` has no default passwords.
+- `persuader-server setup` listens on 127.0.0.1 only, answers nobody without its key, and changes nothing before the
+  last step. `SECRET_KEY` never goes into the database, a log or an answer. Options of the environment win over the
+  settings in the database.
+- Entra ID: one tenant only, and never decide anything by the email address in its tokens.
 - New accounts wait for an administrator, because anybody can have an account at GitHub, GitLab or Google.
   Only an email address that the provider has confirmed can make somebody an administrator.
 - Every request for a project, board or work item goes through `open_project` or `open_board`: who is in none of

@@ -1,7 +1,7 @@
-//! OpenID Connect: GitLab, Google and Keycloak. The library checks signature, issuer, audience, expiry and
+//! OpenID Connect: GitLab, Google, Keycloak and Microsoft Entra ID. The library checks signature, issuer, audience, expiry and
 //! nonce of the ID token.
 
-use super::{Auth, Provider, Request, clean};
+use super::{Auth, ENTRA, Provider, Request, clean};
 use crate::store::Account;
 use anyhow::{Context, Result, anyhow};
 use openidconnect::{
@@ -92,8 +92,10 @@ pub async fn account(
         .context("the ID token is not valid")?;
 
     let subject = claims.subject().to_string();
-    let email =
-        claims.email().filter(|_| claims.email_verified() == Some(true)).map(|email| email.to_string());
+    // Entra ID never says whether an address is confirmed. It is that of the one tenant that may sign in, whose
+    // administrators manage it, so it is good enough to be shown, but not to make somebody an administrator.
+    let confirmed = claims.email_verified() == Some(true) || provider.id == ENTRA;
+    let email = claims.email().filter(|_| confirmed).map(|email| email.to_string());
     let login = claims
         .preferred_username()
         .map(|name| clean(name, 120))

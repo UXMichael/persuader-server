@@ -34,6 +34,9 @@ use std::time::Duration;
 use url::Url;
 use uuid::Uuid;
 
+/// The id of Microsoft Entra ID.
+pub const ENTRA: &str = "entra";
+
 /// A place to sign in, as the options describe it.
 #[derive(Debug, Clone)]
 pub struct Provider {
@@ -250,7 +253,9 @@ async fn finish(app: &App, id: &str, query: CallbackQuery, headers: &HeaderMap) 
         };
     }
 
-    let admin = account.email.as_deref().is_some_and(|email| app.options.is_admin(email));
+    // Microsoft warns against deciding anything by the address in a token of Entra ID.
+    let admin = account.provider != ENTRA
+        && account.email.as_deref().is_some_and(|email| app.options.is_admin(email));
     let user = app.store.sign_in(&account, admin).await?;
     if user.state == crate::store::State::Blocked {
         return Err(ApiError::BadRequest("blocked"));

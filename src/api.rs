@@ -13,7 +13,7 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    routing::{any, delete, get, patch},
+    routing::{any, delete, get, patch, post},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -25,6 +25,7 @@ pub fn router() -> Router<App> {
         .route("/api/v1/info", get(info))
         .route("/api/v1/session", delete(sign_out))
         .route("/api/v1/me", get(me))
+        .route("/api/v1/me/admin", post(claim_admin))
         .route("/api/v1/me/sessions", get(sessions))
         .route("/api/v1/me/sessions/{id}", delete(delete_session))
         .route("/api/v1/providers", get(providers))
@@ -75,6 +76,25 @@ struct Me {
 async fn me(State(app): State<App>, caller: Caller) -> ApiResult<Json<Me>> {
     let identities = app.store.identities(caller.user.id).await?;
     Ok(Json(Me { user: caller.user, session: caller.session, identities }))
+}
+
+#[derive(Deserialize)]
+struct AdminClaim {
+    token: String,
+}
+
+/// Makes the caller the first administrator, with the link of `persuader-server setup`. The account waits for an
+/// administrator until then.
+async fn claim_admin(
+    State(app): State<App>,
+    caller: Caller,
+    Json(claim): Json<AdminClaim>,
+) -> ApiResult<StatusCode> {
+    if app.store.claim_admin(caller.user.id, &claim.token).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::BadRequest("claim_expired"))
+    }
 }
 
 async fn sign_out(State(app): State<App>, caller: Caller) -> ApiResult<StatusCode> {

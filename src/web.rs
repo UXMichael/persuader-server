@@ -1,7 +1,6 @@
 //! The web interface: from a directory, or in a release from the program itself, so that an update of the program
 //! is complete.
 
-use crate::App;
 use axum::Router;
 use std::path::Path;
 use tower_http::services::{ServeDir, ServeFile};
@@ -11,7 +10,7 @@ const BUILT: &str = "web/dist";
 
 /// Answers what no other route does. The pages of the interface have addresses of their own, so every unknown one
 /// gets `index.html`.
-pub fn serve(directory: Option<&Path>) -> Router<App> {
+pub fn serve<S: Clone + Send + Sync + 'static>(directory: Option<&Path>) -> Router<S> {
     #[cfg(feature = "bundled-web")]
     if directory.is_none() {
         return Router::new().fallback(bundled::file);

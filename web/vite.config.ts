@@ -9,7 +9,7 @@ export default defineConfig({
   resolve: { dedupe: ["react", "react-dom"] },
   clearScreen: false,
   // Small fonts stay files: the CSP allows no fonts in data: addresses.
-  build: { assetsInlineLimit: 0 },
+  build: { assetsInlineLimit: 0, rolldownOptions: { input: ["index.html", "setup.html"] } },
   server: {
     // Fixed: desktop/tauri.conf.json names this address.
     port: 5180,

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import * as api from "./api";
+import { takeClaim } from "./pages/ClaimPage";
 import { readRequest } from "./pages/ConnectPage";
 import { setLanguage } from "./i18n";
 import de from "./locales/de.json";
@@ -464,4 +465,26 @@ test("the header shows the logo, signed in or not", async () => {
   render(<App />);
   await screen.findByRole("button", { name: "Continue with Keycloak" });
   expect(await logo()).toBe("/app-icon.svg");
+});
+
+test("the link of the setup makes the signed-in account the administrator, once it agrees", async () => {
+  let me = { ...ME, role: "user", state: "pending" };
+  fake.routes["GET /api/v1/me"] = () => ({ body: me });
+  fake.routes["POST /api/v1/me/admin"] = () => ({ status: 400, body: { error: "bad_request", message: "claim_expired" } });
+  window.history.replaceState(null, "", "/claim-admin#token");
+  takeClaim();
+  expect(window.location.hash).toBe("");
+  // The way through the provider ends at the start page.
+  window.history.replaceState(null, "", "/");
+  render(<App />);
+  await screen.findByText(/Ada, ada@example.com/);
+  expect(fake.calls.some(([key]) => key.includes("/me/admin"))).toBe(false);
+  fake.routes["POST /api/v1/me/admin"] = () => {
+    me = { ...ME };
+    return { status: 204 };
+  };
+  await user.click(screen.getByRole("button", { name: "Yes, become administrator" }));
+  await screen.findByRole("button", { name: "Users" });
+  expect(fake.calls).toContainEqual(["POST /api/v1/me/admin", { token: "token" }]);
+  expect(sessionStorage.getItem("admin-claim")).toBeNull();
 });

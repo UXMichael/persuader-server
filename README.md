@@ -10,7 +10,8 @@ servers. Administrators manage the users and their profiles.
   [below](#portfolios-programmes-and-projects-after-pm)
 - **Teams and Kanban boards**, any number for each project, see [below](#projects-teams-and-boards)
 - **Desktop app** for Windows, macOS (Apple Silicon) and Linux with the same interface
-- **Sign-in** with GitHub, GitLab, Google and Keycloak
+- **Installer** in the browser for database, sign-in and administrator, see [below](#install)
+- **Sign-in** with Keycloak, Microsoft Entra ID, GitHub, GitLab and Google
 - **Plugins** in WebAssembly for rules of your own, which check what users save
 - **Extensions** (MCP servers, skills, commands, agent profiles, prompts, hooks) for all users or chosen teams
 - **Knowledge** in topics such as "Tax rules in Europe" that are searched separately (RAG)
@@ -55,6 +56,56 @@ The desktop app: `pnpm --dir desktop tauri dev`, installer with `pnpm --dir desk
 `http://localhost:8420` there; the sign-in happens in the browser. On Linux it needs `libwebkit2gtk-4.1-dev
 libgtk-3-dev librsvg2-dev`.
 
+### Try the installer
+
+Instead of copying `.env.example`, let the installer write `.env`:
+
+```sh
+docker compose up -d --wait
+pnpm --dir web build
+cargo run -- setup
+```
+
+Enter this for the containers of `compose.yaml`:
+
+| Step | Values |
+|---|---|
+| Database | PostgreSQL, `localhost`, port `5433`, name, user and password `persuader`. With another name, such as `persuader_2`, it creates that database |
+| Server | as suggested; the test realm knows the ports 8420 and 8421 |
+| Sign-in | Keycloak, `http://localhost:8081/realms/persuader`, client ID `persuader-server`, client secret `persuader-dev-secret` |
+| Administrator | "exists": later sign in as `admin`/`admin`. Or create one; the administrator of Keycloak is `admin`/`admin`, too |
+
+For a second server, leave the first one running and start `cargo run -- setup` again in another terminal. It notices the
+`.env` file and suggests the folder `instance-2` and the port 8421. With the same database it asks whether to install a
+further server of the same installation or a separate one.
+
+### Reset everything
+
+This deletes the installation with **all data**: users, projects, knowledge, and the users created in Keycloak. First end
+all servers with Ctrl+C. Then, in the folder of the repository:
+
+```sh
+# Linux, macOS, WSL
+docker compose down -v
+rm -rf .env .env.*.old data data2 backups instance-*
+```
+
+```powershell
+# Windows (PowerShell)
+docker compose down -v
+Remove-Item .env, .env.*.old, data, data2, backups, instance-* -Recurse -Force -ErrorAction SilentlyContinue
+```
+
+Now `docker compose up -d --wait` and `cargo run -- setup` begin from nothing.
+
+- **Values in the terminal**: variables `PERSUADER_SERVER_...` that are set there win over the installer. `env | grep
+  PERSUADER_SERVER` (PowerShell: `Get-ChildItem Env:PERSUADER_SERVER*`) must show nothing.
+- **Other databases**: `docker compose -f compose.databases.yaml down -v`, too. A database outside of Docker you delete
+  yourself, for example `DROP DATABASE persuader;`.
+- **Keycloak keeps you signed in** in the browser. To sign in as somebody else, use a private window.
+- **persuader tools**: remove the server there, or sign in again. The desktop app has "Forget" for it.
+- `cargo test` needs `DATABASE_URL`, which only `.env.example` has: `cp .env.example .env`, or set it in the terminal.
+
 While working on the interface, `pnpm --dir web dev` serves it at http://localhost:5180 and passes requests on to the
 server. Set `PERSUADER_SERVER_PUBLIC_URL=http://localhost:5180` for that.
 
@@ -77,21 +128,30 @@ The server asks Keycloak at the public address, too, so the domain must also wor
 Linux without Docker Desktop, Caddy reaches the server only with `PERSUADER_SERVER_LISTEN=0.0.0.0:8420`. If you
 have a Caddy of your own, use the rules in `docker/caddy/Caddyfile` with `localhost:8081` and `localhost:8420`.
 
-## Sign-in with GitHub, GitLab and Google
+## Sign-in with other providers
 
-All three are turned on. They work as soon as you have registered the server there and entered client id and secret
-in `.env`; until then the sign-in page shows them as not set up.
+The [installer](#install) asks for them and saves them for all servers. Without it, set the variables in `.env`. GitHub,
+GitLab and Google are turned on then and work as soon as you have entered client id and secret; until then the
+sign-in page shows them as not set up. Keycloak and Entra ID are turned on with `PERSUADER_SERVER_KEYCLOAK=true` and
+`PERSUADER_SERVER_ENTRA=true`.
 
 | Provider | Register at | Callback address | Variables |
 |---|---|---|---|
 | GitHub | [Settings → Developer settings → OAuth Apps](https://github.com/settings/developers) | `<public URL>/auth/callback/github` | `PERSUADER_SERVER_GITHUB_CLIENT_ID`, `..._CLIENT_SECRET` |
 | GitLab | [Preferences → Applications](https://gitlab.com/-/user_settings/applications), scopes `openid`, `email`, `profile`, "Confidential" | `<public URL>/auth/callback/gitlab` | `PERSUADER_SERVER_GITLAB_CLIENT_ID`, `..._CLIENT_SECRET` |
 | Google | [Google Cloud → Credentials](https://console.cloud.google.com/apis/credentials), OAuth client of type "Web application" | `<public URL>/auth/callback/google` | `PERSUADER_SERVER_GOOGLE_CLIENT_ID`, `..._CLIENT_SECRET` |
+| Microsoft Entra ID | [App registrations](https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade), "Accounts in this organizational directory only", platform "Web" | `<public URL>/auth/callback/entra` | `PERSUADER_SERVER_ENTRA_CLIENT_ID`, `..._CLIENT_SECRET` (the value of the secret), `..._URL` |
 
-For testing, `http://localhost:8420` works as public URL with all three.
+For testing, `http://localhost:8420` works as public URL with all of them.
+
+**Entra ID** serves one tenant: `PERSUADER_SERVER_ENTRA_URL=https://login.microsoftonline.com/<tenant id>/v2.0`, with the
+id, not the domain. The installer accepts the domain, too, and looks the id up. The addresses `common` and
+`organizations` are refused, because everybody with a Microsoft account of any company could sign in there. The email
+address of an account appears when the user has one in Entra ID.
 
 Whoever signs in for the first time waits for an administrator. Administrators from the start are the email addresses
-in `PERSUADER_SERVER_ADMINS`, if the provider has confirmed them. GitLab passes on an address only when it is public
+in `PERSUADER_SERVER_ADMINS`, if the provider has confirmed them. Entra ID does not say whether it has, so there the
+link of the installer makes the first administrator. GitLab passes on an address only when it is public
 in the GitLab profile. One user can connect several providers on the page "Account".
 
 ## Extensions
@@ -171,7 +231,8 @@ different databases need different data directories.
 
 ## Options
 
-As environment variable, in `.env` or on the command line (`--listen`, ...); `cargo run -- --help` lists all.
+As environment variable, in `.env` or on the command line (`--listen`, ...); `cargo run -- --help` lists all. The
+public URL and the providers can also be in the database, where the installer saves them; the others win over it.
 
 | Variable | Default | |
 |---|---|---|
@@ -190,8 +251,9 @@ As environment variable, in `.env` or on the command line (`--listen`, ...); `ca
 | `PERSUADER_SERVER_RESTART` | | command that restarts the server after an update |
 | `PERSUADER_SERVER_UPDATE_URL` | releases on GitHub | list of the releases, for a copy in your own network |
 | `PERSUADER_SERVER_GITHUB`, `_GITLAB`, `_GOOGLE` | `true` | offer this provider |
-| `PERSUADER_SERVER_KEYCLOAK` | `false` | offer Keycloak |
-| `..._URL` of a provider | public address | your own GitLab, GitHub Enterprise or Keycloak realm |
+| `PERSUADER_SERVER_KEYCLOAK`, `_ENTRA` | `false` | offer Keycloak or Microsoft Entra ID |
+| `PERSUADER_SERVER_SECRET_KEY` | | opens the client secrets that the installer has saved in the database; only as a variable |
+| `..._URL` of a provider | public address | your own GitLab, GitHub Enterprise, Keycloak realm or Entra ID tenant |
 | `..._CLIENT_ID`, `..._CLIENT_SECRET` of a provider | | what the provider gave you; the secret only as a variable |
 
 ## Projects, teams and boards
@@ -295,12 +357,53 @@ tests run with every database, for example
 For SQL Server use `mssql://sa:Persuader-1@localhost:1434/master?trust-certificate=true`, for Oracle
 `oracle://system:persuader@localhost:1522/FREEPDB1`.
 
-## Install and update
+## Install
+
+Unpack a [release](https://github.com/UXMichael/persuader-server/releases) into a folder of its own and run there:
+
+```sh
+persuader-server setup
+```
+
+A page opens in the browser. Only this computer can reach it, and only with the key in its address. For a server without
+a browser the terminal shows how to open the page through SSH. The page leads through these steps and saves nothing before
+the last one:
+
+1. **Database**: which one, and a check of the connection. If the database does not exist, it is created (not with
+   Oracle). If it has an installation already, the page asks whether this is to be a **separate instance**, which needs a
+   database of its own, or a **further server** of the same installation. A further server takes over sign-in and
+   address and only asks for the key of the installation.
+2. **Server**: public address, port, name and folder.
+3. **Sign-in**: Keycloak or Microsoft Entra ID. The provider is asked whether address, client ID and secret are right.
+4. **More providers**: GitHub, GitLab and Google, if you like.
+5. **Administrator**: an account that exists at Keycloak or Entra ID, or a new one. In Keycloak the installer creates it;
+   in Entra ID you do that yourself, because the server gets no right to change users there.
+6. **Install**: the tables are created, the settings saved, and the server starts. Sign in with the link that appears:
+   this account becomes the first administrator. The link is valid once, for one hour.
+
+What is stored where:
+
+| Place | Content |
+|---|---|
+| Database, for all servers | public address, providers with client ID and secret, the secrets encrypted (AES-256-GCM) |
+| `.env` in the folder, for this server | address of the database with its password, `PERSUADER_SERVER_SECRET_KEY`, port, name |
+
+**Keep `PERSUADER_SERVER_SECRET_KEY` safe.** Every server of the installation needs the same one, also after a backup has
+been restored. If it is lost, delete the shared settings with `DELETE FROM settings WHERE name = 'server'` and run
+`persuader-server setup` again; users and data stay.
+
+To change the sign-in later, stop the server, run `persuader-server setup` in its folder, and choose "Set up the server in
+this folder again" and "the same installation, but set up the sign-in again for all servers". The former `.env` file is kept as `.env.<time>.old`.
+Restart the other servers afterwards. A server that was set up without the installer goes on working as before.
+
+The installer does not set up a service of the system: for a start with the computer, use for example systemd with
+`WorkingDirectory=` set to the folder.
+
+## Update
 
 A [release](https://github.com/UXMichael/persuader-server/releases) has one archive for each platform: Linux on x86-64
 and ARM (glibc 2.35 and OpenSSL 3, for example Ubuntu 22.04 or Debian 12), macOS on Apple Silicon and Windows. It
-contains the program with the web interface. Put it into a folder of its own with an `.env` file, and run it as a
-service, for example with systemd and `WorkingDirectory=` set to that folder.
+contains the program with the web interface.
 
 ```sh
 persuader-server update --check

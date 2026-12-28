@@ -17,6 +17,8 @@ mod pm2;
 mod profiles;
 mod projects;
 mod secret;
+mod settings;
+mod setup;
 mod store;
 mod system;
 #[cfg(test)]
@@ -31,7 +33,6 @@ use axum::{
     http::{HeaderValue, header},
     response::Response,
 };
-use clap::Parser;
 use config::{Command, Options};
 use db::{Db, migrate};
 use std::{io::IsTerminal, sync::Arc, time::Duration};
@@ -72,27 +73,27 @@ impl App {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // The setup reads the `.env` file itself: its values must not win over what the user enters.
+    if let (Options { command: Some(Command::Setup(setup)), .. }, _) = Options::read() {
+        log();
+        return setup::run(&setup).await;
+    }
     match dotenvy::dotenv() {
         Err(error) if !error.not_found() => return Err(error).context("could not read the .env file"),
         _ => {}
     }
-    // The driver for SQL Server reports every step of every statement, and errors that the server handles or reports
-    // itself. LanceDB reports every file.
-    let filter = || EnvFilter::new("info,mssql_tds=off,mssql_rs=warn,lance=warn");
-    tracing_subscriber::fmt()
-        // The commands answer on the standard output.
-        .with_writer(std::io::stderr)
-        .with_ansi(std::io::stderr().is_terminal())
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| filter()))
-        .init();
-
-    let options = Options::parse();
+    log();
+    let (mut options, matches) = Options::read();
     let listen = options.listen;
     if let Some(Command::Update(update)) = &options.command
         && update.check
     {
         return update::check(&options.update_url).await;
     }
+    ensure!(
+        !options.database_url.is_empty(),
+        "no server is set up in this folder: run `persuader-server setup`, or set PERSUADER_SERVER_DATABASE_URL"
+    );
     let db = Db::connect(&options.database_url).await.context("could not connect to the database")?;
     if let Some(command) = options.command.clone() {
         return run(command, &db, &options).await;
@@ -111,6 +112,9 @@ async fn main() -> Result<()> {
         );
     }
     let store = Store::new(db);
+    if let Some(settings) = store.settings().await? {
+        options.complete(&matches, &settings).context("the shared settings in the database")?;
+    }
     let id = Uuid::new_v4();
     let app = App::new(store.clone(), options)?;
     app.auth.log_state(&app.options.public_url);
@@ -151,8 +155,21 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+fn log() {
+    // The driver for SQL Server reports every step of every statement, and errors that the server handles or reports
+    // itself. LanceDB reports every file.
+    let filter = || EnvFilter::new("info,mssql_tds=off,mssql_rs=warn,lance=warn");
+    tracing_subscriber::fmt()
+        // The commands answer on the standard output.
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| filter()))
+        .init();
+}
+
 async fn run(command: Command, db: &Db, options: &Options) -> Result<()> {
     match command {
+        Command::Setup(options) => setup::run(&options).await,
         Command::Migrate { check, json } => update_tables(db, check, json).await,
         Command::Backup { file } => {
             let rows = backup::write(db, &file).await?;

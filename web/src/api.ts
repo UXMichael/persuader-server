@@ -256,6 +256,8 @@ export const live = createLive(isDesktop ? connectDesktop : connectBrowser(`${v1
 export const getInfo = () => call<Info>("GET", `${v1}/info`);
 export const getMe = () => call<Me>("GET", `${v1}/me`);
 export const signOut = () => call<null>("DELETE", `${v1}/session`);
+/** Makes the signed-in user the first administrator, with the token of `persuader-server setup`. */
+export const claimAdmin = (token: string) => call<null>("POST", `${v1}/me/admin`, { token });
 export const listSessions = () => call<Session[]>("GET", `${v1}/me/sessions`);
 export const endSession = (id: string) => call<null>("DELETE", `${v1}/me/sessions/${id}`);
 export const listProviders = () => call<ProviderSetup[]>("GET", `${v1}/providers`);
