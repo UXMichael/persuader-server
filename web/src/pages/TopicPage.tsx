@@ -1,8 +1,10 @@
 import { Approval, Button, Notice, Panel, TabPanel, Tabs } from "@uxmichael/glut";
 import { useCallback, useState } from "react";
 import { deleteTopic, listTopics, updateTopic, ApiFailure } from "../api";
+import { BackLink } from "../BackLink";
 import { asFailure, navigate, useFailureText, useLoaded } from "../hooks";
 import { useTexts } from "../i18n";
+import { LOOKS } from "../kinds";
 import { TopicDocuments } from "./TopicDocuments";
 import { TopicForm } from "./TopicForm";
 import { TopicMembers } from "./TopicMembers";
@@ -25,13 +27,14 @@ export function TopicPage({ topicKey, isAdmin }: { topicKey: string; isAdmin: bo
   const [deleting, setDeleting] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
 
-  const back = <Button onClick={() => navigate("/knowledge")}>{t("knowledge.back")}</Button>;
+  const back = <BackLink to="/knowledge">{t("knowledge.back")}</BackLink>;
   const shown = failure ?? error;
   if (!value) {
     return (
-      <Panel title={t("knowledge.title")} actions={back}>
+      <div className="stack">
+        {back}
         {shown && <Notice kind="danger" title={word(shown)} />}
-      </Panel>
+      </div>
     );
   }
   const { topic, semantic } = value;
@@ -46,69 +49,72 @@ export function TopicPage({ topicKey, isAdmin }: { topicKey: string; isAdmin: bo
   const tabs: Tab[] = ["documents", "search", ...(isAdmin ? (["members", "settings"] as const) : [])];
 
   return (
-    <Panel title={topic.name} subtitle={topic.description} actions={back}>
-      <div className="stack">
-        {shown && <Notice kind="danger" title={word(shown)} />}
-        <div className="tabs-scroll">
-          <Tabs
-            id="topic"
-            label={t("knowledge.tab.label")}
-            items={tabs.map((value) => ({
-              value,
-              label: t(`knowledge.tab.${value}`),
-              count: value === "documents" ? topic.documents : undefined,
-            }))}
-            value={tab}
-            onChange={setTab}
-          />
-        </div>
-        <TabPanel tabs="topic" value="documents" current={tab}>
-          <TopicDocuments topic={topic} semantic={semantic} onChanged={reload} />
-        </TabPanel>
-        <TabPanel tabs="topic" value="search" current={tab}>
-          <TopicSearch topicKey={topic.key} />
-        </TabPanel>
-        {isAdmin && (
-          <>
-            <TabPanel tabs="topic" value="members" current={tab}>
-              <TopicMembers topic={topic} />
-            </TabPanel>
-            <TabPanel tabs="topic" value="settings" current={tab}>
-              <div className="stack">
-                <TopicForm
-                  topic={topic}
-                  submit={t("knowledge.form.save")}
-                  onSave={async (draft) => {
-                    await updateTopic(topic.key, topic.version, draft);
-                    reload();
-                  }}
-                />
-                {deleting ? (
-                  <Approval
-                    label={t("knowledge.delete")}
-                    title={t("knowledge.deleteQuestion", { name: topic.name })}
-                    note={t("knowledge.deleteNote")}
-                    actions={[
-                      { id: "delete", label: t("knowledge.delete"), variant: "danger" },
-                      { id: "cancel", label: t("cancel") },
-                    ]}
-                    onDecide={(answer) => {
-                      if (answer === "delete") void remove();
-                      setDeleting(false);
+    <div className="stack">
+      {back}
+      <Panel kind={LOOKS.knowledge} title={topic.name} subtitle={topic.description}>
+        <div className="stack">
+          {shown && <Notice kind="danger" title={word(shown)} />}
+          <div className="tabs-scroll">
+            <Tabs
+              id="topic"
+              label={t("knowledge.tab.label")}
+              items={tabs.map((value) => ({
+                value,
+                label: t(`knowledge.tab.${value}`),
+                count: value === "documents" ? topic.documents : undefined,
+              }))}
+              value={tab}
+              onChange={setTab}
+            />
+          </div>
+          <TabPanel tabs="topic" value="documents" current={tab}>
+            <TopicDocuments topic={topic} semantic={semantic} onChanged={reload} />
+          </TabPanel>
+          <TabPanel tabs="topic" value="search" current={tab}>
+            <TopicSearch topicKey={topic.key} />
+          </TabPanel>
+          {isAdmin && (
+            <>
+              <TabPanel tabs="topic" value="members" current={tab}>
+                <TopicMembers topic={topic} />
+              </TabPanel>
+              <TabPanel tabs="topic" value="settings" current={tab}>
+                <div className="stack">
+                  <TopicForm
+                    topic={topic}
+                    submit={t("knowledge.form.save")}
+                    onSave={async (draft) => {
+                      await updateTopic(topic.key, topic.version, draft);
+                      reload();
                     }}
                   />
-                ) : (
-                  <div className="row">
-                    <Button variant="ghost" onClick={() => setDeleting(true)}>
-                      {t("knowledge.delete")}
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </TabPanel>
-          </>
-        )}
-      </div>
-    </Panel>
+                  {deleting ? (
+                    <Approval
+                      label={t("knowledge.delete")}
+                      title={t("knowledge.deleteQuestion", { name: topic.name })}
+                      note={t("knowledge.deleteNote")}
+                      actions={[
+                        { id: "delete", label: t("knowledge.delete"), variant: "danger" },
+                        { id: "cancel", label: t("cancel") },
+                      ]}
+                      onDecide={(answer) => {
+                        if (answer === "delete") void remove();
+                        setDeleting(false);
+                      }}
+                    />
+                  ) : (
+                    <div className="row">
+                      <Button variant="ghost" purpose="remove" onClick={() => setDeleting(true)}>
+                        {t("knowledge.delete")}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </TabPanel>
+            </>
+          )}
+        </div>
+      </Panel>
+    </div>
   );
 }

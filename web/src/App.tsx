@@ -20,6 +20,7 @@ import {
 import { asFailure, navigate, useAddress, useFailureText } from "./hooks";
 import { Brand, LanguageSelect } from "./Header";
 import { useLanguage, useTexts } from "./i18n";
+import { LOOKS } from "./kinds";
 import { AccountPage } from "./pages/AccountPage";
 import { ClaimPage, hasClaim } from "./pages/ClaimPage";
 import { ConnectPage } from "./pages/ConnectPage";
@@ -161,21 +162,21 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
   );
 
   const items = [
-    { value: "", label: t("nav.profiles") },
-    { value: "portfolios", label: t("nav.portfolios") },
-    { value: "projects", label: t("nav.projects") },
-    { value: "teams", label: t("nav.teams") },
-    { value: "knowledge", label: t("nav.knowledge") },
-    { value: "extensions", label: t("nav.extensions") },
+    { value: "", label: t("nav.profiles"), kind: LOOKS.profile, group: "profiles" },
+    { value: "portfolios", label: t("nav.portfolios"), kind: LOOKS.portfolio, group: "work" },
+    { value: "projects", label: t("nav.projects"), kind: LOOKS.project, group: "work" },
+    { value: "teams", label: t("nav.teams"), kind: LOOKS.team, group: "work" },
+    { value: "knowledge", label: t("nav.knowledge"), kind: LOOKS.knowledge, group: "tools" },
+    { value: "extensions", label: t("nav.extensions"), kind: LOOKS.extension, group: "tools" },
     ...(isAdmin
       ? [
-          { value: "users", label: t("nav.users") },
-          { value: "plugins", label: t("nav.plugins") },
-          { value: "providers", label: t("nav.providers") },
-          { value: "system", label: t("nav.system") },
+          { value: "users", label: t("nav.users"), kind: LOOKS.person, group: "admin" },
+          { value: "plugins", label: t("nav.plugins"), kind: LOOKS.plugin, group: "admin" },
+          { value: "providers", label: t("nav.providers"), kind: LOOKS.provider, group: "admin" },
+          { value: "system", label: t("nav.system"), kind: LOOKS.server, group: "admin" },
         ]
       : []),
-    { value: "account", label: t("nav.account") },
+    { value: "account", label: t("nav.account"), kind: LOOKS.person, group: "account" },
   ];
 
   const page = () => {

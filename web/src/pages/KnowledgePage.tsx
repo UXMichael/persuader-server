@@ -1,8 +1,9 @@
-import { Badge, Button, Entry, EntryList, Notice, Panel } from "@uxmichael/glut";
+import { Badge, Button, Entry, EntryList, Notice, Panel, PlusIcon } from "@uxmichael/glut";
 import { useState } from "react";
 import { createTopic, listTopics } from "../api";
 import { navigate, useFailureText, useLoaded } from "../hooks";
 import { useTexts } from "../i18n";
+import { LOOKS } from "../kinds";
 import { TopicForm } from "./TopicForm";
 
 const open = (key: string) => navigate(`/knowledge/${key}`);
@@ -16,7 +17,7 @@ export function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
 
   if (creating) {
     return (
-      <Panel title={t("knowledge.new")} subtitle={t("knowledge.subtitle")}>
+      <Panel kind={LOOKS.knowledge} title={t("knowledge.new")} subtitle={t("knowledge.subtitle")}>
         <TopicForm
           submit={t("knowledge.create")}
           onSave={async (draft, language) => open((await createTopic({ ...draft, language })).key)}
@@ -27,11 +28,12 @@ export function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
   }
   return (
     <Panel
+      kind={LOOKS.knowledge}
       title={t("knowledge.title")}
       subtitle={t("knowledge.subtitle")}
       actions={
         isAdmin && (
-          <Button variant="primary" onClick={() => setCreating(true)}>
+          <Button variant="primary" purpose="start" icon={<PlusIcon />} onClick={() => setCreating(true)}>
             {t("knowledge.new")}
           </Button>
         )
@@ -59,6 +61,7 @@ export function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
             {value.topics.map((topic) => (
               <Entry
                 key={topic.key}
+                kind={LOOKS.knowledge}
                 title={topic.name}
                 meta={<code>{topic.key}</code>}
                 badges={

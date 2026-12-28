@@ -13,6 +13,7 @@ import {
 } from "../api";
 import { asFailure, useFailureText, useLoaded } from "../hooks";
 import { formatDate, useTexts } from "../i18n";
+import { LOOKS } from "../kinds";
 
 export function AccountPage({ me, providers }: { me: Me; providers: Provider[] }) {
   const t = useTexts();
@@ -30,11 +31,12 @@ export function AccountPage({ me, providers }: { me: Me; providers: Provider[] }
   return (
     <div className="stack">
       {shown && <Notice kind="danger" title={word(shown)} />}
-      <Panel title={t("account.title")} subtitle={[me.name, me.email].filter(Boolean).join(" · ")}>
+      <Panel kind={LOOKS.person} title={t("account.title")} subtitle={[me.name, me.email].filter(Boolean).join(" · ")}>
         <EntryList aria-label={t("account.identities")}>
           {me.identities.map(({ provider, login }) => (
             <Entry
               key={`${provider} ${login}`}
+              kind={LOOKS.provider}
               title={labelOf(provider)}
               meta={login}
               badges={<Badge tone="ok">{t("account.linked")}</Badge>}
@@ -44,6 +46,7 @@ export function AccountPage({ me, providers }: { me: Me; providers: Provider[] }
             open.map(({ id, label }) => (
               <Entry
                 key={id}
+                kind={LOOKS.provider}
                 title={label}
                 description={t("account.linkHint", { provider: label })}
                 actions={
@@ -83,6 +86,8 @@ export function AccountPage({ me, providers }: { me: Me; providers: Provider[] }
                 session.id !== me.session && (
                   <Button
                     small
+                    variant="ghost"
+                    purpose="remove"
                     aria-label={t("account.endNamed", { name: session.name })}
                     onClick={() => run(endSession(session.id).then(sessions.reload))}
                   >

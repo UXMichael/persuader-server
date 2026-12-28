@@ -3,6 +3,7 @@ import { useCallback } from "react";
 import { addProjectTopic, listTopics, removeProjectTopic, type ProjectWithTopics } from "../api";
 import { navigate, useAction, useFailureText, useLoaded } from "../hooks";
 import { useTexts } from "../i18n";
+import { LOOKS } from "../kinds";
 
 /** The topics of a project. Only administrators, who may also delete it, choose them. */
 export function ProjectKnowledge({ project, onChanged }: { project: ProjectWithTopics; onChanged: () => void }) {
@@ -19,7 +20,7 @@ export function ProjectKnowledge({ project, onChanged }: { project: ProjectWithT
   const shown = failure ?? error;
 
   return (
-    <Panel small title={t("knowledge.title")}>
+    <Panel small kind={LOOKS.knowledge} title={t("knowledge.title")}>
       <div className="stack">
         {shown && <Notice kind="danger" title={word(shown)} />}
         {project.topics.length === 0 && <p className="muted">{t("knowledge.project.none")}</p>}
@@ -28,20 +29,11 @@ export function ProjectKnowledge({ project, onChanged }: { project: ProjectWithT
             {project.topics.map(({ key, name }) => (
               <Entry
                 key={key}
+                kind={LOOKS.knowledge}
                 title={name}
                 meta={<code>{key}</code>}
                 actions={
                   <>
-                    {isAdmin && (
-                      <Button
-                        small
-                        variant="ghost"
-                        aria-label={`${t("knowledge.project.remove")}: ${name}`}
-                        onClick={() => void change(() => removeProjectTopic(project.id, key))}
-                      >
-                        {t("knowledge.project.remove")}
-                      </Button>
-                    )}
                     <Button
                       small
                       aria-label={`${t("knowledge.open")}: ${name}`}
@@ -49,6 +41,17 @@ export function ProjectKnowledge({ project, onChanged }: { project: ProjectWithT
                     >
                       {t("knowledge.open")}
                     </Button>
+                    {isAdmin && (
+                      <Button
+                        small
+                        variant="ghost"
+                        purpose="remove"
+                        aria-label={`${t("knowledge.project.remove")}: ${name}`}
+                        onClick={() => void change(() => removeProjectTopic(project.id, key))}
+                      >
+                        {t("knowledge.project.remove")}
+                      </Button>
+                    )}
                   </>
                 }
               />

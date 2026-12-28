@@ -75,6 +75,7 @@ export function TopicMembers({ topic }: { topic: Topic }) {
                 <Button
                   small
                   variant="ghost"
+                  purpose="remove"
                   aria-label={`${t("knowledge.member.remove")}: ${member.name}`}
                   onClick={() => void change(() => deleteTopicMember(topic.key, member.user_id))}
                 >

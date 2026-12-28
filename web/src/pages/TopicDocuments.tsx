@@ -1,4 +1,4 @@
-import { Approval, Badge, Button, DataTable, Notice } from "@uxmichael/glut";
+import { Approval, Badge, Button, DataTable, Notice, PlusIcon } from "@uxmichael/glut";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { addDocument, deleteDocument, documentUrl, isDesktop, listDocuments, type Topic, type TopicDocument } from "../api";
 import { asFailure, useFailureText, useLoaded } from "../hooks";
@@ -97,7 +97,11 @@ export function TopicDocuments(props: { topic: Topic; semantic: boolean; onChang
               void add(chosen);
             }}
           />
-          <Button variant="primary" disabled={adding !== null} onClick={() => files.current?.click()}>
+          <Button
+            variant="primary"
+            purpose="start"
+            icon={<PlusIcon />}
+            disabled={adding !== null} onClick={() => files.current?.click()}>
             {t("knowledge.document.add")}
           </Button>
           <span className="muted" role="status">
@@ -171,6 +175,7 @@ export function TopicDocuments(props: { topic: Topic; semantic: boolean; onChang
                       <Button
                         small
                         variant="ghost"
+                        purpose="remove"
                         aria-label={`${t("knowledge.document.delete")}: ${document.name}`}
                         onClick={() => setDeleting(document)}
                       >
