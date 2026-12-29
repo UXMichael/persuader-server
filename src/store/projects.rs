@@ -114,6 +114,7 @@ pub struct WorkItem {
     pub lane: Lane,
     pub assignee_id: Option<Uuid>,
     pub assignee: Option<String>,
+    pub milestone_id: Option<Uuid>,
     /// None when the account was deleted.
     pub author: Option<String>,
     pub comments: i64,
@@ -140,6 +141,14 @@ pub struct ItemDraft {
     pub description: String,
     #[serde(default)]
     pub assignee_id: Option<Uuid>,
+    /// Without it the item keeps the one it has, as clients before version 0.21 expect.
+    #[serde(default, deserialize_with = "given")]
+    pub milestone_id: Option<Option<Uuid>>,
+}
+
+/// Tells null from a key that is not there.
+pub fn given<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<Option<Uuid>>, D::Error> {
+    Option::deserialize(value).map(Some)
 }
 
 word!(TeamRole { Member => "member", Lead => "lead" });
@@ -222,6 +231,7 @@ impl WorkItem {
             lane: Lane::read(row, "lane")?,
             assignee_id: row.get("assignee_id")?,
             assignee: row.get("assignee")?,
+            milestone_id: row.get("milestone_id")?,
             author: row.get("author")?,
             comments: row.get("comments")?,
             version: row.get("version")?,
@@ -486,10 +496,11 @@ impl Store {
     pub async fn items(&self, board: Uuid) -> Result<Vec<WorkItem>> {
         const SQL: &str =
             "SELECT i.item_number, i.kind, i.title, i.description, i.lane, i.assignee_id, a.name AS assignee,
-                 w.name AS author, i.version, i.created_at, i.updated_at,
+                 m.id AS milestone_id, w.name AS author, i.version, i.created_at, i.updated_at,
                  (SELECT count(*) FROM work_item_comments c
                   WHERE c.board_id = i.board_id AND c.item_number = i.item_number) AS comments
              FROM work_items i LEFT JOIN users a ON a.id = i.assignee_id LEFT JOIN users w ON w.id = i.author_id
+                 LEFT JOIN milestones m ON m.id = i.milestone_id
              WHERE i.board_id = $1 ORDER BY i.position, i.item_number";
         all(self.db.query(SQL, values![board]).await?, WorkItem::read)
     }
@@ -510,13 +521,26 @@ impl Store {
         let row = transaction.query_one("SELECT last_item FROM boards WHERE id = $1", values![board]).await?;
         let number: i64 = row.ok_or(ApiError::NotFound)?.get("last_item")?;
         let position = end_of(&mut transaction, board, lane).await?;
-        let ItemDraft { kind, title, description, assignee_id } = draft;
+        let ItemDraft { kind, title, description, assignee_id, milestone_id } = draft;
+        let milestone_id = milestone_id.flatten();
         transaction
             .execute(
                 "INSERT INTO work_items
-                     (board_id, item_number, kind, title, description, lane, position, assignee_id, author_id)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-                values![board, number, kind, title, description, lane, position, assignee_id, author],
+                     (board_id, item_number, kind, title, description, lane, position, assignee_id, author_id,
+                      milestone_id)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                values![
+                    board,
+                    number,
+                    kind,
+                    title,
+                    description,
+                    lane,
+                    position,
+                    assignee_id,
+                    author,
+                    milestone_id
+                ],
             )
             .await?;
         self.commit(transaction).await?;
@@ -531,10 +555,11 @@ impl Store {
         draft: &ItemDraft,
     ) -> ApiResult<()> {
         const SQL: &str = "UPDATE work_items SET kind = $4, title = $5, description = $6, assignee_id = $7,
-                               version = version + 1, updated_at = {now}
+                               milestone_id = $8, version = version + 1, updated_at = {now}
                            WHERE board_id = $1 AND item_number = $2 AND version = $3";
-        let ItemDraft { kind, title, description, assignee_id } = draft;
-        let values = values![board, number, version, kind, title, description, assignee_id];
+        let ItemDraft { kind, title, description, assignee_id, milestone_id } = draft;
+        let milestone_id = milestone_id.flatten();
+        let values = values![board, number, version, kind, title, description, assignee_id, milestone_id];
         let mut transaction = self.db.begin().await?;
         touch(&mut transaction, board).await?;
         current(transaction.execute(SQL, values).await?)?;

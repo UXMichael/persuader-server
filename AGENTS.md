@@ -32,6 +32,7 @@ src/                  the server (axum)
                       to passages), words.rs (keywords, BM25), embeddings.rs (embedding model), index.rs (LanceDB)
   projects.rs         teams, projects, boards and work items: who may see and change what (`Rights`)
   pm2.rs              PM²: roles and their rights, statuses, phase gates, documents; no database
+  milestones.rs       requests for the milestones of projects
   workflows.rs        workflows of agents, their versions and runs; the server runs nothing
   units.rs            requests for portfolios, programmes, roles, steps, documents and decisions
   db/                 one interface to PostgreSQL, MariaDB, SQL Server and Oracle; migrate.rs applies migrations/
@@ -111,6 +112,9 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   persuader-workbench has the same checks for the drawing.
 - Definitions of agents and workflows hold no secrets, only names of environment variables. A tool asks its user before it
   runs the MCP servers they name.
+- `ProjectAccess` of an agent says which tools the workbench gives it, no more: the server only knows the user behind a
+  request, and decides by their rights.
+- `work_items.milestone_id` has no foreign key (SQL Server): read it only through a join with `milestones`.
 - `units` has a row for a project or the organisation only once somebody needs it (`lock` in `src/store/units.rs`).
 - Secrets: tokens, codes and states are stored as hashes. Never log them. Profiles hold no API keys. No secret on
   the command line.

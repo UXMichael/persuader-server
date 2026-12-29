@@ -177,6 +177,13 @@ fn an_agent_has_no_place_for_secrets() {
     let json = serde_json::to_value(&fine).unwrap();
     assert_eq!(serde_json::from_value::<Agent>(json).unwrap(), fine);
     assert!(agent(json!([{ "name": "git", "command": "x", "env": { "TOKEN": "secret" } }])).is_err());
+    // Agents that nobody gave the project look as before to older tools.
+    assert!(serde_json::to_value(&fine).unwrap().get("project").is_none());
+    let mut planner = Agent { project: ProjectAccess::Write, ..fine };
+    assert_eq!(serde_json::to_value(&planner).unwrap()["project"], "write");
+    assert_eq!(planner.faults(), []);
+    planner.servers[0].name = PROJECT_SERVER.into();
+    assert_eq!(planner.faults(), [Code::SameName.about("servers", PROJECT_SERVER)]);
     assert!(serde_json::from_value::<Agent>(json!({ "api_key": "x" })).is_err());
     let wrong = agent(json!([
         { "name": "a b", "command": "x" },

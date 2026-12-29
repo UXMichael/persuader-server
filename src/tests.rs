@@ -1181,6 +1181,102 @@ async fn members_work_on_a_board() {
 }
 
 #[tokio::test]
+async fn work_items_lead_to_the_milestones_of_their_project() {
+    let db = ready().await;
+    let app = app(&db, &[]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let (bob_id, bob) = user(&app, "bob", Role::User).await;
+    let (_, eve) = user(&app, "eve", Role::User).await;
+    let project = team_project(&app, &admin, &[bob_id]).await;
+    let other = create(&app, "/api/v1/projects", &admin, json!({ "name": "Other", "teams": [] })).await;
+    let other =
+        create(&app, &format!("/api/v1/projects/{other}/milestones"), &admin, json!({ "name": "x" })).await;
+    let board = create(&app, &format!("{project}/boards"), &admin, json!({ "name": "Sprint" })).await;
+    let (board, all) = (format!("/api/v1/boards/{board}"), format!("{project}/milestones"));
+
+    let draft = |name: &str, due: Value| json!({ "name": name, "description": "", "due": due });
+    assert_eq!(status(&app, Method::POST, &all, &eve, draft("Beta", Value::Null)).await, 404);
+    let open = create(&app, &all, &bob, draft("Some day", Value::Null)).await;
+    let release = create(&app, &all, &bob, draft("Release", json!("2027-06-01"))).await;
+    let beta = create(&app, &all, &bob, draft("Beta", json!("2027-03-31"))).await;
+    assert_eq!(status(&app, Method::POST, &all, &bob, draft("Beta", Value::Null)).await, 409);
+    assert_eq!(status(&app, Method::POST, &all, &bob, draft(" ", Value::Null)).await, 422);
+    assert!(
+        send(&app, Method::POST, &all, &bob, draft("Never", json!("2027-02-30")))
+            .await
+            .status
+            .is_client_error()
+    );
+
+    let items = format!("{board}/items");
+    let item = |milestone: &str| json!({ "kind": "task", "title": "one", "lane": "ready", "milestone_id": milestone });
+    assert_eq!(status(&app, Method::POST, &items, &bob, item(&other)).await, 422);
+    assert_eq!(status(&app, Method::POST, &items, &bob, item(&beta)).await, 201);
+    assert_eq!(status(&app, Method::POST, &items, &bob, item(&beta)).await, 201);
+    let to = json!({ "lane": "done", "before": null });
+    assert_eq!(status(&app, Method::POST, &format!("{items}/2/move"), &bob, to).await, 204);
+    let seen = read(&app, &project, &bob).await.body;
+    let names = |list: &Value| {
+        let list = list.as_array().unwrap().iter();
+        list.map(|it| it["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&seen["milestones"]), ["Beta", "Release", "Some day"]);
+    let first = &seen["milestones"][0];
+    assert_eq!((&first["due"], &first["open"], &first["done"]), (&json!("2027-03-31"), &json!(1), &json!(1)));
+
+    // A client that knows no milestones changes none.
+    let first = format!("{items}/1");
+    let of_first = async || {
+        let seen = read(&app, &board, &bob).await.body;
+        let items = seen["items"].as_array().unwrap().clone();
+        items.into_iter().find(|item| item["number"] == 1).unwrap()["milestone_id"].clone()
+    };
+    let old = json!({ "kind": "task", "title": "One", "version": 1 });
+    assert_eq!(status(&app, Method::PUT, &first, &bob, old).await, 204);
+    assert_eq!(of_first().await, json!(beta));
+    let change = |milestone: Value, version: i64| json!({ "kind": "task", "title": "One", "version": version, "milestone_id": milestone });
+    assert_eq!(status(&app, Method::PUT, &first, &bob, change(Value::Null, 2)).await, 204);
+    assert_eq!(of_first().await, Value::Null);
+    assert_eq!(status(&app, Method::PUT, &first, &bob, change(json!(release), 3)).await, 204);
+
+    // Reached, and open again.
+    let revision = read(&app, &board, &bob).await.body["revision"].as_i64().unwrap();
+    let path = format!("/api/v1/milestones/{release}");
+    let reach =
+        |reached: bool, version: i64| json!({ "name": "Release 1", "reached": reached, "version": version });
+    assert_eq!(status(&app, Method::PUT, &path, &eve, reach(true, 1)).await, 404);
+    assert_eq!(status(&app, Method::PUT, &path, &bob, reach(true, 1)).await, 204);
+    assert_eq!(status(&app, Method::PUT, &path, &bob, reach(true, 1)).await, 409);
+    let at = async || {
+        let seen = read(&app, &board, &bob).await.body;
+        let found =
+            seen["milestones"].as_array().unwrap().iter().find(|it| it["id"] == json!(release)).cloned();
+        (seen["revision"].as_i64().unwrap(), found)
+    };
+    let (next, found) = at().await;
+    let reached = found.unwrap()["reached_at"].clone();
+    assert!(next > revision && reached.is_string());
+    assert_eq!(status(&app, Method::PUT, &path, &bob, reach(true, 2)).await, 204);
+    assert_eq!(at().await.1.unwrap()["reached_at"], reached);
+    assert_eq!(status(&app, Method::PUT, &path, &bob, reach(false, 3)).await, 204);
+    assert_eq!(at().await.1.unwrap()["reached_at"], Value::Null);
+
+    // The work stays when its milestone goes.
+    assert_eq!(status(&app, Method::DELETE, &path, &eve, Value::Null).await, 404);
+    assert_eq!(status(&app, Method::DELETE, &path, &bob, Value::Null).await, 204);
+    assert_eq!((of_first().await, at().await.1), (Value::Null, None));
+    assert_eq!(
+        status(&app, Method::DELETE, &format!("/api/v1/milestones/{open}"), &bob, Value::Null).await,
+        204
+    );
+    assert_eq!(status(&app, Method::DELETE, &project, &admin, Value::Null).await, 204);
+    assert_eq!(
+        status(&app, Method::DELETE, &format!("/api/v1/milestones/{beta}"), &admin, Value::Null).await,
+        404
+    );
+}
+
+#[tokio::test]
 async fn items_created_at_the_same_time_get_their_own_numbers() {
     let db = ready().await;
     let app = app(&db, &[]);
@@ -1331,6 +1427,11 @@ async fn the_overview_tells_of_every_change_around_the_boards() {
             Method::POST,
             format!("/api/v1/boards/{board}/items"),
             json!({ "kind": "task", "title": "one", "lane": "ready" }),
+        ),
+        (
+            Method::POST,
+            format!("/api/v1/projects/{project}/milestones"),
+            json!({ "name": "Beta", "due": "2027-03-31" }),
         ),
         (Method::DELETE, format!("/api/v1/boards/{board}"), Value::Null),
         (Method::DELETE, format!("/api/v1/projects/{project}"), Value::Null),
@@ -1982,6 +2083,11 @@ async fn members_draw_workflows_and_every_change_is_a_version() {
     assert_eq!(status(&app, Method::POST, &agents, &eve, tester.clone()).await, 404);
     let agent = create(&app, &agents, &bob, tester.clone()).await;
     assert_eq!(status(&app, Method::POST, &agents, &bob, tester).await, 409);
+    let planner = json!({ "name": "Planner", "definition": { "project": "write" } });
+    create(&app, &agents, &bob, planner.clone()).await;
+    let mut taken = planner;
+    taken["definition"]["servers"] = json!([{ "name": "project", "command": "x" }]);
+    assert_eq!(status(&app, Method::POST, &agents, &bob, taken).await, 422);
     let secret = json!({ "name": "B", "definition": { "servers": [
         { "name": "git", "command": "uvx", "env": ["TOKEN=secret"] }] } });
     assert_eq!(status(&app, Method::POST, &agents, &bob, secret).await, 422);
@@ -2004,7 +2110,8 @@ async fn members_draw_workflows_and_every_change_is_a_version() {
     assert_eq!((&seen["work"], &seen["workflows"][0]["version"]), (&json!(true), &json!(2)));
     assert_eq!(seen["workflows"][0]["definition"]["steps"][0]["name"], "Prüfen");
     assert_eq!(seen["workflows"][0]["author"], "bob");
-    assert_eq!(seen["agents"][0]["definition"]["servers"][0]["env"], json!(["GITHUB_TOKEN"]));
+    assert_eq!(seen["agents"][0]["definition"], json!({ "role": "", "mode": "code", "project": "write" }));
+    assert_eq!(seen["agents"][1]["definition"]["servers"][0]["env"], json!(["GITHUB_TOKEN"]));
     let versions = read(&app, &format!("{path}/versions"), &bob).await.body;
     assert_eq!(
         versions.as_array().unwrap().iter().map(|v| v["version"].as_i64().unwrap()).collect::<Vec<_>>(),

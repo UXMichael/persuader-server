@@ -7,6 +7,8 @@ use std::collections::HashSet;
 const MAX_SERVERS: usize = 20;
 const MAX_ENTRIES: usize = 50;
 const MAX_VALUE: usize = 2_000;
+/// The MCP server with the tools for the project, which the tool that runs an agent adds.
+pub const PROJECT_SERVER: &str = "project";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,6 +21,9 @@ pub struct Agent {
     pub model: Option<String>,
     #[serde(default)]
     pub mode: Mode,
+    /// Tools older than the key refuse such an agent, so that it never works without what it needs.
+    #[serde(default, skip_serializing_if = "ProjectAccess::is_none")]
+    pub project: ProjectAccess,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub servers: Vec<McpServer>,
 }
@@ -32,6 +37,24 @@ pub enum Mode {
     Code,
     /// Only answers.
     Ask,
+}
+
+/// What the agent may do with the project that the workflow belongs to: its boards, work items and milestones. It acts
+/// with the rights of whoever runs the workflow, and changes nothing without their approval.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProjectAccess {
+    #[default]
+    None,
+    Read,
+    /// Also creates boards, work items and milestones, and changes them.
+    Write,
+}
+
+impl ProjectAccess {
+    pub fn is_none(&self) -> bool {
+        *self == Self::None
+    }
 }
 
 /// It never holds a secret, only the names of the environment variables that do.
@@ -87,7 +110,7 @@ impl Agent {
             let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
             if name.is_empty() || name.len() > MAX_NAME || !name.chars().all(word) {
                 problems.push(Code::BadName.about("servers", name));
-            } else if !names.insert(name) {
+            } else if !names.insert(name) || !self.project.is_none() && name == PROJECT_SERVER {
                 problems.push(Code::SameName.about("servers", name));
             }
             let fine = match transport {

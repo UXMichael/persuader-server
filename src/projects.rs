@@ -13,8 +13,8 @@ use crate::{
     pm2::{Phase, Status, UnitKind, UnitRole},
     profiles::check_names,
     store::{
-        Board, Comment, ItemDraft, Lane, Member, Named, ORGANISATION, Person, Project, Role, RoleHolder,
-        Team, TeamRole, Unit, WorkItem,
+        Board, Comment, ItemDraft, Lane, Member, Milestone, Named, ORGANISATION, Person, Project, Role,
+        RoleHolder, Team, TeamRole, Unit, WorkItem, given,
     },
     units::{Parent, check_move, check_parent, first_status, parent_of},
 };
@@ -349,6 +349,15 @@ struct BoardSummary {
 }
 
 #[derive(Serialize)]
+struct MilestoneSummary {
+    #[serde(flatten)]
+    milestone: Milestone,
+    /// Work items on all boards that are not done.
+    open: i64,
+    done: i64,
+}
+
+#[derive(Serialize)]
 struct ProjectTopic {
     key: String,
     name: String,
@@ -360,6 +369,8 @@ struct ProjectView {
     project: Project,
     teams: Vec<ProjectTeam>,
     boards: Vec<BoardSummary>,
+    /// Those that come first at the beginning.
+    milestones: Vec<MilestoneSummary>,
     /// The programme or portfolio it is in.
     parent: Option<Parent>,
     status: Status,
@@ -369,6 +380,8 @@ struct ProjectView {
     topics: Vec<ProjectTopic>,
     /// Whether the caller may change it and its boards.
     manage: bool,
+    /// Whether the caller may change its milestones, workflows and work items.
+    work: bool,
     /// Only administrators may delete it.
     can_delete: bool,
 }
@@ -386,6 +399,17 @@ async fn project_views(app: &App, projects: Vec<OpenProject>) -> ApiResult<Vec<P
         let (open, done) = counts.get(&board.id).copied().unwrap_or_default();
         boards.entry(board.project_id).or_default().push(BoardSummary { board, open, done });
     }
+    let mut counts: HashMap<Uuid, (i64, i64)> = HashMap::new();
+    for (milestone, lane, items) in app.store.milestone_counts().await? {
+        let (open, done) = counts.entry(milestone).or_default();
+        *(if lane == Lane::Done { done } else { open }) += items;
+    }
+    let mut milestones: HashMap<Uuid, Vec<MilestoneSummary>> = HashMap::new();
+    for milestone in app.store.milestones(None).await? {
+        let (open, done) = counts.get(&milestone.id).copied().unwrap_or_default();
+        let summary = MilestoneSummary { milestone, open, done };
+        milestones.entry(summary.milestone.project_id).or_default().push(summary);
+    }
     let mut topics: HashMap<Uuid, Vec<ProjectTopic>> = HashMap::new();
     for (project, key, name) in app.store.project_topics().await? {
         topics.entry(project).or_default().push(ProjectTopic { key, name });
@@ -401,8 +425,10 @@ async fn project_views(app: &App, projects: Vec<OpenProject>) -> ApiResult<Vec<P
             })
             .collect(),
         boards: boards.remove(&open.project.id).unwrap_or_default(),
+        milestones: milestones.remove(&open.project.id).unwrap_or_default(),
         topics: topics.remove(&open.project.id).unwrap_or_default(),
         manage: open.manage,
+        work: open.work,
         can_delete: open.admin,
         parent: open.parent,
         status: open.unit.status,
@@ -483,11 +509,6 @@ struct ProjectChange {
     version: i64,
 }
 
-/// Tells null from a key that is not there.
-fn given<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<Option<Uuid>>, D::Error> {
-    Option::deserialize(value).map(Some)
-}
-
 async fn update_project(
     State(app): State<App>,
     Active(caller): Active,
@@ -545,6 +566,8 @@ struct BoardView {
     /// Those with a role of PM² in the project, who can get work, too.
     roles: Vec<RoleHolder>,
     items: Vec<WorkItem>,
+    /// Those of the project.
+    milestones: Vec<Milestone>,
     manage: bool,
     /// Whether the caller may change the work items.
     work: bool,
@@ -568,6 +591,7 @@ async fn board_view(app: &App, board: Board, open: OpenProject) -> ApiResult<Jso
             })
             .collect(),
         items: app.store.items(board.id).await?,
+        milestones: app.store.milestones(Some(open.project.id)).await?,
         roles: holders(app, open.project.id).await?,
         project: Named { id: open.project.id, name: open.project.name },
         manage: open.manage,
@@ -647,12 +671,12 @@ async fn delete_board(
 
 // Work items
 
-/// Trims and checks a draft. `before` is who had the item: they may have left the team since.
+/// Trims and checks a draft. `before` is the item until now: whoever has it may have left the team since.
 async fn check_item(
     app: &App,
     open: &OpenProject,
     draft: ItemDraft,
-    before: Option<Uuid>,
+    before: Option<&WorkItem>,
 ) -> ApiResult<ItemDraft> {
     let title = draft.title.split_whitespace().collect::<Vec<_>>().join(" ");
     let description = draft.description.trim().to_owned();
@@ -663,7 +687,7 @@ async fn check_item(
     }
     issues.extend(check_text("description", &description));
     if let Some(assignee) = draft.assignee_id
-        && draft.assignee_id != before
+        && draft.assignee_id != before.and_then(|item| item.assignee_id)
     {
         let members = members_by_team(app).await?;
         let roles = holders(app, open.project.id).await?;
@@ -676,8 +700,18 @@ async fn check_item(
             });
         }
     }
+    let kept = before.and_then(|item| item.milestone_id);
+    let milestone_id = draft.milestone_id.unwrap_or(kept);
+    if let Some(milestone) = milestone_id.filter(|_| milestone_id != kept)
+        && !app.store.milestones(Some(open.project.id)).await?.iter().any(|it| it.id == milestone)
+    {
+        issues.push(Issue {
+            path: "milestone_id".into(),
+            message: "The project has no such milestone.".into(),
+        });
+    }
     invalid(issues)?;
-    Ok(ItemDraft { title, description, ..draft })
+    Ok(ItemDraft { title, description, milestone_id: Some(milestone_id), ..draft })
 }
 
 pub fn check_text(path: &str, text: &str) -> Option<Issue> {
@@ -717,6 +751,7 @@ fn item_input(item: &WorkItem) -> Value {
         "description": item.description,
         "lane": item.lane,
         "assignee_id": item.assignee_id,
+        "milestone_id": item.milestone_id,
     })
 }
 
@@ -729,6 +764,7 @@ fn draft_input(draft: &ItemDraft, number: Option<i64>, lane: Lane) -> Value {
         "description": draft.description,
         "lane": lane,
         "assignee_id": draft.assignee_id,
+        "milestone_id": draft.milestone_id.flatten(),
     })
 }
 
@@ -779,7 +815,7 @@ async fn update_item(
     let (board, open) = work_board(&app, &caller, id).await?;
     let items = app.store.items(id).await?;
     let item = items.iter().find(|item| item.number == number).ok_or(ApiError::NotFound)?;
-    let draft = check_item(&app, &open, change.draft, item.assignee_id).await?;
+    let draft = check_item(&app, &open, change.draft, Some(item)).await?;
     let input = async || {
         let mut input = plugin_input(&caller, &board, &open, &items);
         input["item"] = draft_input(&draft, Some(number), item.lane);

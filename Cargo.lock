@@ -7222,7 +7222,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -7276,7 +7276,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server-desktop"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "persuader-client",
@@ -7290,7 +7290,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-workflows"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
