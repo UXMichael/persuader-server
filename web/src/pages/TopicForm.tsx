@@ -1,6 +1,7 @@
 import { Button, Field, Input, Notice, Segment, Select } from "@uxmichael/glut";
 import { useState, type FormEvent } from "react";
 import type { ApiFailure, Topic, TopicDraft, TopicLanguage } from "../api";
+import { LOADING } from "../files";
 import { asFailure, useFailureText } from "../hooks";
 import { language as interfaceLanguage, useTexts } from "../i18n";
 
@@ -95,8 +96,8 @@ export function TopicForm(props: {
       </div>
       <div className="row row--end">
         {onCancel && <Button onClick={onCancel}>{t("cancel")}</Button>}
-        <Button type="submit" variant="primary" disabled={state === "saving"}>
-          {submit}
+        <Button type="submit" variant="primary" {...(state === "saving" && LOADING)}>
+          {state === "saving" ? t("saving") : submit}
         </Button>
       </div>
     </form>

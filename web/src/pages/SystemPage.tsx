@@ -53,7 +53,7 @@ function Servers({ system }: { system: System }) {
                 cell: (server) => (
                   <div className="row">
                     {server.version}
-                    {server.version !== newest && <Badge tone="warn">{t("system.old")}</Badge>}
+                    {server.version !== newest && <Badge state="incomplete">{t("system.old")}</Badge>}
                   </div>
                 ),
               },
@@ -102,8 +102,8 @@ function UpdatesPanel() {
           </>
         )}
         <div className="row">
-          <Button variant="primary" disabled={checking} onClick={() => void check()}>
-            {t("system.check")}
+          <Button variant="primary" state={checking ? "loading" : failure ? "error" : undefined} onClick={() => void check()}>
+            {checking ? t("system.checking") : failure ? t("retry") : t("system.check")}
           </Button>
         </div>
       </div>

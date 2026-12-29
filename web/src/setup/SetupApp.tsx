@@ -235,7 +235,7 @@ function Wizard({ start, onDone }: { start: api.Start; onDone: (done: api.Instal
                 {t("setup.back")}
               </Button>
             )}
-            <Button type="submit" variant="primary" disabled={busy}>
+            <Button type="submit" variant="primary" state={busy ? "loading" : undefined}>
               {busy ? t("setup.busy") : label}
             </Button>
           </div>
@@ -253,7 +253,7 @@ function Done({ done }: { done: api.Installed }) {
       <div className="stack">
         <Notice kind="ok" title={t("setup.done.running")} />
         <p className="written">{done.needs_admin ? t("setup.done.admin") : t("setup.done.open")}</p>
-        <a className="g-btn g-btn--primary link-button" href={done.url} target="_blank" rel="noreferrer">
+        <a className="g-btn g-btn--primary g-btn--lg link-button" href={done.url} target="_blank" rel="noreferrer">
           {done.needs_admin ? t("setup.done.signIn") : t("setup.done.openServer")}
         </a>
         <p className="written">{t("setup.done.start")}</p>

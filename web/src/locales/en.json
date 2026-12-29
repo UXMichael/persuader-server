@@ -5,6 +5,8 @@
   "cancel": "Cancel",
   "close": "Close",
   "save": "Save",
+  "saving": "Saving …",
+  "uploading": "Uploading …",
   "signOut": "Sign out",
   "nav": {
     "label": "Areas",
@@ -139,6 +141,7 @@
     "updates": "Updates",
     "updatesHint": "This server asks GitHub for them.",
     "check": "Check for updates",
+    "checking": "Checking …",
     "newest": "This server has the newest version.",
     "available": "Version {{version}} is available.",
     "how": "Run this on every server, one after another. It saves the database when tables change, and swaps the program. Restart the server afterwards.",
@@ -256,6 +259,7 @@
     "search": {
       "label": "Question or keywords",
       "go": "Search",
+      "searching": "Searching …",
       "nothing": "Nothing found.",
       "byMeaning": "By meaning and keywords, best first.",
       "byKeywords": "By keywords only, best first.",

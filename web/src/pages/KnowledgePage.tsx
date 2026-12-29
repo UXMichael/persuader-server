@@ -66,8 +66,8 @@ export function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
                 meta={<code>{topic.key}</code>}
                 badges={
                   <>
-                    <Badge>{t("knowledge.documents", { count: topic.documents })}</Badge>
-                    {isAdmin && <Badge>{topic.everyone ? t("knowledge.everyone") : t("knowledge.selected")}</Badge>}
+                    <Badge outline>{t("knowledge.documents", { count: topic.documents })}</Badge>
+                    {isAdmin && <Badge outline>{topic.everyone ? t("knowledge.everyone") : t("knowledge.selected")}</Badge>}
                   </>
                 }
                 description={topic.description}

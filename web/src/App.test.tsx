@@ -9,8 +9,9 @@ import { setLanguage } from "./i18n";
 import de from "./locales/de.json";
 import en from "./locales/en.json";
 
+type Answer = { status?: number; body?: unknown };
 const fake = vi.hoisted(() => ({
-  routes: {} as Record<string, (body: unknown) => { status?: number; body?: unknown }>,
+  routes: {} as Record<string, (body: unknown) => Answer | Promise<Answer>>,
   calls: [] as [string, unknown][],
 }));
 
@@ -51,7 +52,7 @@ beforeEach(() => {
     const key = `${init.method} ${path}`;
     const sent = init.body ? JSON.parse(init.body as string) : undefined;
     fake.calls.push([key, sent]);
-    const answer = fake.routes[key]?.(sent) ?? { status: 404, body: { error: "not_found" } };
+    const answer = (await fake.routes[key]?.(sent)) ?? { status: 404, body: { error: "not_found" } };
     const text = answer.body === undefined ? null : JSON.stringify(answer.body);
     return new Response(text, { status: answer.status ?? 200 });
   });
@@ -335,6 +336,37 @@ test("an administrator uploads a plugin, sets it up and turns it on", async () =
   expect(await entry.findByText("On")).toBeTruthy();
   const on = { version: 2, active: true, settings: { review: 2 } };
   expect(fake.calls).toContainEqual(["PUT /api/v1/plugins/wip-limit", on]);
+});
+
+test("only the button that was pressed shows that something is under way", async () => {
+  const other = { ...PLUGIN, name: "names" };
+  fake.routes["GET /api/v1/plugins"] = () => ({ body: [PLUGIN, other] });
+  let answer = (_: Answer) => {};
+  fake.routes["PUT /api/v1/plugins/names"] = () => new Promise((resolve) => (answer = resolve));
+  window.history.replaceState(null, "", "/plugins");
+  render(<App />);
+  const pressed = await screen.findByRole("button", { name: "Turn on names" });
+  await user.click(pressed);
+  expect(pressed.textContent).toBe("Saving …");
+  expect(pressed.getAttribute("aria-busy")).toBe("true");
+  const rest = screen.getByRole("button", { name: "Turn on wip-limit" });
+  expect(rest.textContent).toBe("Turn on");
+  expect(rest).toHaveProperty("disabled", true);
+  await user.click(pressed);
+  expect(fake.calls.filter(([key]) => key.startsWith("PUT"))).toHaveLength(1);
+  answer({ body: other });
+  await waitFor(() => expect(pressed.textContent).toBe("Turn on"));
+});
+
+test("a failed check for updates can be tried again", async () => {
+  fake.routes["GET /api/v1/system/updates"] = () => ({ status: 502, body: { error: "no_updates" } });
+  window.history.replaceState(null, "", "/system");
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Check for updates" }));
+  fake.routes["GET /api/v1/system/updates"] = () => ({ body: { available: null } });
+  await user.click(await screen.findByRole("button", { name: "Try again" }));
+  expect(await screen.findByText("This server has the newest version.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Check for updates" })).toBeTruthy();
 });
 
 test("the reason of a plugin is shown when it refuses a profile", async () => {

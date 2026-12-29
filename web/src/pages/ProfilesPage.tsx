@@ -86,7 +86,7 @@ export function ProfilesPage({ user }: { user: string }) {
                 kind={LOOKS.profile}
                 title={profile.name}
                 meta={t("profiles.changed", { date: formatDate(profile.updated_at) })}
-                badges={<Badge>{t("profiles.settings", { count: Object.keys(profile.config as object).length })}</Badge>}
+                badges={<Badge outline>{t("profiles.settings", { count: Object.keys(profile.config as object).length })}</Badge>}
                 description={profile.description}
                 actions={
                   <>

@@ -19,7 +19,7 @@ export function ProvidersPage() {
             kind={LOOKS.provider}
             title={label}
             meta={url}
-            badges={ready ? <Badge tone="ok">{t("providers.ready")}</Badge> : <Badge tone="warn">{t("providers.open")}</Badge>}
+            badges={ready ? <Badge state="done">{t("providers.ready")}</Badge> : <Badge state="incomplete">{t("providers.open")}</Badge>}
             description={ready ? t("providers.callback") : t("providers.setup", { variable: `PERSUADER_SERVER_${id.toUpperCase()}` })}
           >
             <CodeBlock>{callback}</CodeBlock>

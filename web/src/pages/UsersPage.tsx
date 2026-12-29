@@ -1,11 +1,12 @@
-import { Approval, Badge, Button, DataTable, Notice, Panel, Select, type BadgeProps } from "@uxmichael/glut";
+import { Approval, Badge, Button, DataTable, Notice, Panel, Select, type BadgeState } from "@uxmichael/glut";
 import { useState } from "react";
 import { deleteUser, listUsers, updateUser, type ApiFailure, type Me, type Role, type User, type UserState } from "../api";
 import { asFailure, navigate, useFailureText, useLoaded } from "../hooks";
 import { formatDate, useTexts } from "../i18n";
 import { LOOKS } from "../kinds";
 
-const TONES: Record<UserState, BadgeProps["tone"]> = { pending: "warn", active: "ok", blocked: "danger" };
+/** A new account waits for an administrator. */
+const STATES: Record<UserState, BadgeState> = { pending: "incomplete", active: "done", blocked: "failed" };
 
 export function UsersPage({ me }: { me: Me }) {
   const t = useTexts();
@@ -79,7 +80,7 @@ export function UsersPage({ me }: { me: Me }) {
               {
                 key: "state",
                 header: t("users.state"),
-                cell: (user) => <Badge tone={TONES[user.state]}>{t(`state.${user.state}`)}</Badge>,
+                cell: (user) => <Badge state={STATES[user.state]}>{t(`state.${user.state}`)}</Badge>,
               },
               {
                 key: "role",

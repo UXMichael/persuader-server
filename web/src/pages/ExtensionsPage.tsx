@@ -11,7 +11,7 @@ import {
   type ExtensionFile,
   type Named,
 } from "../api";
-import { FileButton, toBase64, visible } from "../files";
+import { FileButton, LOADING, toBase64, visible } from "../files";
 import { useAction, useFailureText, useLoaded } from "../hooks";
 import { formatBytes, formatDate, useTexts } from "../i18n";
 import { LOOKS } from "../kinds";
@@ -41,21 +41,23 @@ export function ExtensionsPage({ isAdmin }: { isAdmin: boolean }) {
   }, [isAdmin]);
   const { value, error, reload } = useLoaded(load);
   const { failure, run } = useAction();
-  const [busy, setBusy] = useState(false);
+  /** Which button is at work, see the callers of `change`. */
+  const [doing, setDoing] = useState<string | null>(null);
+  const busy = doing !== null;
   const [tooLarge, setTooLarge] = useState(false);
 
-  const change = async (action: () => Promise<unknown>) => {
-    setBusy(true);
+  const change = async (key: string, action: () => Promise<unknown>) => {
+    setDoing(key);
     setTooLarge(false);
     const done = await run(action);
-    setBusy(false);
+    setDoing(null);
     reload();
     return done;
   };
-  const upload = (chosen: File[], send: (files: ExtensionFile[]) => Promise<unknown>) => {
+  const upload = (key: string, chosen: File[], send: (files: ExtensionFile[]) => Promise<unknown>) => {
     const files = chosen.filter(belongs);
     if (files.reduce((sum, file) => sum + file.size, 0) > MAX_BYTES) return setTooLarge(true);
-    void change(async () => send(await filesOf(files)));
+    void change(key, async () => send(await filesOf(files)));
   };
   const shown = failure ?? error;
   const extensions = value?.extensions ?? [];
@@ -72,7 +74,8 @@ export function ExtensionsPage({ isAdmin }: { isAdmin: boolean }) {
             primary
             label={t("extensions.add")}
             disabled={busy}
-            onChoose={(files) => upload(files, createExtension)}
+            uploading={doing === "add"}
+            onChoose={(files) => upload("add", files, createExtension)}
           />
         )
       }
@@ -104,13 +107,15 @@ export function ExtensionsPage({ isAdmin }: { isAdmin: boolean }) {
                 teams={value?.teams ?? []}
                 isAdmin={isAdmin}
                 busy={busy}
+                uploading={doing === `replace ${extension.name}`}
+                saving={doing === `offer ${extension.name}`}
                 onReplace={(files) =>
-                  upload(files, (files) => replaceExtension(extension.name, extension.version, files))
+                  upload(`replace ${extension.name}`, files, (files) => replaceExtension(extension.name, extension.version, files))
                 }
                 onOffer={(everyone, teams) =>
-                  change(() => offerExtension(extension.name, extension.version, everyone, teams))
+                  change(`offer ${extension.name}`, () => offerExtension(extension.name, extension.version, everyone, teams))
                 }
-                onDelete={() => void change(() => deleteExtension(extension.name))}
+                onDelete={() => void change(`delete ${extension.name}`, () => deleteExtension(extension.name))}
               />
             ))}
           </EntryList>
@@ -125,11 +130,13 @@ function Offered(props: {
   teams: Named[];
   isAdmin: boolean;
   busy: boolean;
+  uploading: boolean;
+  saving: boolean;
   onReplace: (files: File[]) => void;
   onOffer: (everyone: boolean, teams: string[]) => Promise<boolean>;
   onDelete: () => void;
 }) {
-  const { extension, teams, isAdmin, busy, onReplace, onOffer, onDelete } = props;
+  const { extension, teams, isAdmin, busy, uploading, saving, onReplace, onOffer, onDelete } = props;
   const { name, contents, everyone } = extension;
   const t = useTexts();
   const [deleting, setDeleting] = useState(false);
@@ -143,16 +150,19 @@ function Offered(props: {
       kind={LOOKS.extension}
       title={name}
       meta={visible(contents.version)}
-      badges={isAdmin && <Badge tone={everyone || extension.teams.length > 0 ? undefined : "warn"}>{reach}</Badge>}
+      badges={isAdmin && (
+          <Badge {...(everyone || extension.teams.length > 0 ? { outline: true } : { state: "incomplete" })}>{reach}</Badge>
+        )}
       description={visible(contents.description)}
       actions={
         isAdmin && (
           <>
             <FileButton
-            folder
+              folder
               label={t("extensions.replace")}
               name={t("extensions.replaceNamed", { name })}
               disabled={busy}
+              uploading={uploading}
               onChoose={onReplace}
             />
             <Button
@@ -184,7 +194,14 @@ function Offered(props: {
         )}
         {isAdmin && (
           <Disclosure summary={t("extensions.audience.title")}>
-            <Audience key={extension.version} extension={extension} teams={teams} busy={busy} onOffer={onOffer} />
+            <Audience
+              key={extension.version}
+              extension={extension}
+              teams={teams}
+              busy={busy}
+              saving={saving}
+              onOffer={onOffer}
+            />
           </Disclosure>
         )}
         <Disclosure summary={t("extensions.contents.title")}>
@@ -199,9 +216,10 @@ function Audience(props: {
   extension: Extension;
   teams: Named[];
   busy: boolean;
+  saving: boolean;
   onOffer: (everyone: boolean, teams: string[]) => Promise<boolean>;
 }) {
-  const { extension, teams, busy, onOffer } = props;
+  const { extension, teams, busy, saving, onOffer } = props;
   const t = useTexts();
   const [everyone, setEveryone] = useState(extension.everyone);
   const [chosen, setChosen] = useState(extension.teams);
@@ -237,8 +255,13 @@ function Audience(props: {
           </fieldset>
         ))}
       <div className="row">
-        <Button small variant="primary" disabled={busy || same} onClick={() => void onOffer(everyone, chosen)}>
-          {t("save")}
+        <Button
+          small
+          variant="primary"
+          {...(saving ? LOADING : { disabled: busy || same })}
+          onClick={() => void onOffer(everyone, chosen)}
+        >
+          {saving ? t("saving") : t("save")}
         </Button>
       </div>
     </div>

@@ -363,7 +363,7 @@ export function SummaryStep({ draft, found, issues, onGoTo }: StepProps & { onGo
           title={t("setup.step.database")}
           meta={`${DATABASES[database.kind]}, ${database.host}:${database.port}/${database.name}`}
           badges={
-            found?.installation ? <Badge tone="warn">{t("setup.summary.further")}</Badge> : <Badge tone="ok">{t("setup.summary.new")}</Badge>
+            found?.installation ? <Badge outline>{t("setup.summary.further")}</Badge> : <Badge outline>{t("setup.summary.new")}</Badge>
           }
           actions={change("database")}
         />
