@@ -1,6 +1,7 @@
 import { Button, Field, Input, Notice, Panel, Textarea } from "@uxmichael/glut";
 import { useState, type FormEvent } from "react";
 import { createProfile, updateProfile, type ApiFailure, type Profile } from "../api";
+import { LOADING } from "../files";
 import { asFailure, useFailureText } from "../hooks";
 import { useTexts } from "../i18n";
 import { LOOKS } from "../kinds";
@@ -99,8 +100,8 @@ export function ProfileEditor(props: {
         </Field>
         <div className="row row--end">
           <Button onClick={onCancel}>{t("cancel")}</Button>
-          <Button type="submit" variant="primary" disabled={saving}>
-            {t("editor.save")}
+          <Button type="submit" variant="primary" {...(saving && LOADING)}>
+            {saving ? t("saving") : t("editor.save")}
           </Button>
         </div>
       </form>

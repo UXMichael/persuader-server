@@ -1,6 +1,7 @@
 import { Button, Notice, Panel } from "@uxmichael/glut";
 import { useState } from "react";
 import { claimAdmin, type Me } from "../api";
+import { LOADING } from "../files";
 import { asFailure, navigate, useFailureText } from "../hooks";
 import { useTexts } from "../i18n";
 
@@ -56,8 +57,8 @@ export function ClaimPage({ me, onDone, onLeave }: { me: Me; onDone: () => void;
             <Button disabled={busy} onClick={onLeave}>
               {t("claim.other")}
             </Button>
-            <Button variant="primary" disabled={busy} onClick={claim}>
-              {t("claim.confirm")}
+            <Button variant="primary" {...(busy && LOADING)} onClick={claim}>
+              {busy ? t("saving") : t("claim.confirm")}
             </Button>
           </>
         )}

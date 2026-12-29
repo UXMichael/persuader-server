@@ -1,21 +1,13 @@
 import { Approval, Badge, Button, DataTable, Notice, PlusIcon } from "@uxmichael/glut";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { addDocument, deleteDocument, documentUrl, isDesktop, listDocuments, type Topic, type TopicDocument } from "../api";
+import { LOADING, toBase64 } from "../files";
 import { asFailure, useFailureText, useLoaded } from "../hooks";
 import { formatBytes, formatDate, useTexts } from "../i18n";
 
 const MAX_BYTES = 20 * 1024 * 1024;
 /** While the server prepares documents. */
 const REFRESH = 5_000;
-
-const toBase64 = (file: File) =>
-  new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    // data:<type>;base64,<content>
-    reader.onload = () => resolve((reader.result as string).split(",")[1] ?? "");
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
 
 export function TopicDocuments(props: { topic: Topic; semantic: boolean; onChanged: () => void }) {
   const { topic, semantic, onChanged } = props;
@@ -64,10 +56,10 @@ export function TopicDocuments(props: { topic: Topic; semantic: boolean; onChang
     onChanged();
   };
   const state = (document: TopicDocument) => {
-    if (!semantic) return <Badge>{t("knowledge.document.keywords")}</Badge>;
-    if (document.embedded) return <Badge tone="ok">{t("knowledge.document.ready")}</Badge>;
-    if (document.failed) return <Badge tone="danger">{t("knowledge.document.failed")}</Badge>;
-    return <Badge tone="warn">{t("knowledge.document.waiting")}</Badge>;
+    if (!semantic) return <Badge outline>{t("knowledge.document.keywords")}</Badge>;
+    if (document.embedded) return <Badge state="done">{t("knowledge.document.ready")}</Badge>;
+    if (document.failed) return <Badge state="failed">{t("knowledge.document.failed")}</Badge>;
+    return <Badge state="planned">{t("knowledge.document.waiting")}</Badge>;
   };
 
   return (
@@ -101,8 +93,10 @@ export function TopicDocuments(props: { topic: Topic; semantic: boolean; onChang
             variant="primary"
             purpose="start"
             icon={<PlusIcon />}
-            disabled={adding !== null} onClick={() => files.current?.click()}>
-            {t("knowledge.document.add")}
+            {...(adding !== null && LOADING)}
+            onClick={() => files.current?.click()}
+          >
+            {adding !== null ? t("uploading") : t("knowledge.document.add")}
           </Button>
           <span className="muted" role="status">
             {adding ? t("knowledge.document.adding", { name: adding }) : t("knowledge.document.hint")}

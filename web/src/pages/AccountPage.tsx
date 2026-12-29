@@ -39,7 +39,7 @@ export function AccountPage({ me, providers }: { me: Me; providers: Provider[] }
               kind={LOOKS.provider}
               title={labelOf(provider)}
               meta={login}
-              badges={<Badge tone="ok">{t("account.linked")}</Badge>}
+              badges={<Badge state="done">{t("account.linked")}</Badge>}
             />
           ))}
           {!isDesktop &&
@@ -75,7 +75,7 @@ export function AccountPage({ me, providers }: { me: Me; providers: Provider[] }
                 session.id === me.session ? (
                   <Badge tone="brand">{t("account.current")}</Badge>
                 ) : (
-                  <Badge>{t(`account.kind.${session.kind}`)}</Badge>
+                  <Badge outline>{t(`account.kind.${session.kind}`)}</Badge>
                 )
               }
               description={t("account.sessionDates", {

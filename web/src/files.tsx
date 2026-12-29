@@ -1,6 +1,10 @@
 // Choosing files, and showing texts from files that others wrote.
 import { Button, PlusIcon } from "@uxmichael/glut";
 import { useRef } from "react";
+import { useTexts } from "./i18n";
+
+/** For the button whose action is under way. It keeps the focus, so it is not disabled. */
+export const LOADING = { state: "loading" } as const;
 
 /** React does not know this attribute: the user chooses a folder instead of files. */
 const FOLDER = { webkitdirectory: "" };
@@ -27,12 +31,15 @@ export function FileButton(props: {
   name?: string;
   primary?: boolean;
   disabled: boolean;
+  /** Set while the files of this button are on their way: says so instead of `label`. */
+  uploading?: boolean;
   folder?: boolean;
   /** Endings of the files, `.wasm`. */
   accept?: string;
   onChoose: (files: File[]) => void;
 }) {
-  const { label, name = label, primary, disabled, folder, accept, onChoose } = props;
+  const { label, name = label, primary, disabled, uploading, folder, accept, onChoose } = props;
+  const t = useTexts();
   const input = useRef<HTMLInputElement>(null);
   return (
     <>
@@ -57,10 +64,10 @@ export function FileButton(props: {
         purpose={primary ? "start" : undefined}
         icon={primary && <PlusIcon />}
         aria-label={name}
-        disabled={disabled}
+        {...(uploading ? LOADING : { disabled })}
         onClick={() => input.current?.click()}
       >
-        {label}
+        {uploading ? t("uploading") : label}
       </Button>
     </>
   );

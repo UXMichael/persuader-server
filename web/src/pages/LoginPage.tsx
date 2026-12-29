@@ -25,7 +25,7 @@ export function LoginPage({ providers }: { providers: Provider[] }) {
         {address.pathname === "/connect" && !error && <Notice kind="info" title={t("login.forTool")} />}
         {hasClaim() && <Notice kind="info" title={t("claim.signIn")} />}
         {providers.map(({ id, label, ready }) => (
-          <Button key={id} disabled={!ready} onClick={() => goTo(loginUrl(id, returnTo))}>
+          <Button key={id} size="lg" disabled={!ready} onClick={() => goTo(loginUrl(id, returnTo))}>
             {t("login.with", { provider: label })}
           </Button>
         ))}

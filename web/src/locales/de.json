@@ -5,6 +5,8 @@
   "cancel": "Abbrechen",
   "close": "Schließen",
   "save": "Speichern",
+  "saving": "Wird gespeichert …",
+  "uploading": "Wird hochgeladen …",
   "signOut": "Abmelden",
   "nav": {
     "label": "Bereiche",
@@ -139,6 +141,7 @@
     "updates": "Updates",
     "updatesHint": "Dieser Server fragt dafür bei GitHub nach.",
     "check": "Nach Updates suchen",
+    "checking": "Wird gesucht …",
     "newest": "Dieser Server hat die neueste Version.",
     "available": "Version {{version}} ist verfügbar.",
     "how": "Führe das auf jedem Server aus, einen nach dem anderen. Es sichert die Datenbank, wenn sich Tabellen ändern, und tauscht das Programm. Starte den Server danach neu.",
@@ -256,6 +259,7 @@
     "search": {
       "label": "Frage oder Stichwörter",
       "go": "Suchen",
+      "searching": "Wird gesucht …",
       "nothing": "Nichts gefunden.",
       "byMeaning": "Nach Bedeutung und Stichwörtern, das Beste zuerst.",
       "byKeywords": "Nur nach Stichwörtern, das Beste zuerst.",

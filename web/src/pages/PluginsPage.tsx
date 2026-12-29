@@ -1,7 +1,7 @@
 import { Badge, Button, Disclosure, Entry, EntryList, Field, Notice, Panel, Textarea } from "@uxmichael/glut";
 import { useState, type FormEvent } from "react";
 import { createPlugin, deletePlugin, listPlugins, replacePlugin, updatePlugin, type Plugin } from "../api";
-import { FileButton, toBase64, visible } from "../files";
+import { FileButton, LOADING, toBase64, visible } from "../files";
 import { useAction, useFailureText, useLoaded } from "../hooks";
 import { formatBytes, formatDate, useTexts, type Key } from "../i18n";
 import { LOOKS } from "../kinds";
@@ -15,26 +15,32 @@ const EVENTS: Record<string, Key> = {
   "save-profile": "plugins.event.save-profile",
 };
 
+/** What can be under way for one plugin and is shown in its button. */
+const PARTS = ["turn", "replace", "settings"] as const;
+type Part = (typeof PARTS)[number];
+
 /** Administrators upload the plugins of the server and turn them on. */
 export function PluginsPage() {
   const t = useTexts();
   const word = useFailureText();
   const { value: plugins, error, reload } = useLoaded(listPlugins);
   const { failure, run } = useAction();
-  const [busy, setBusy] = useState(false);
+  /** Which button is at work, see the callers of `change`. */
+  const [doing, setDoing] = useState<string | null>(null);
+  const busy = doing !== null;
   const [tooLarge, setTooLarge] = useState(false);
 
-  const change = async (action: () => Promise<unknown>) => {
-    setBusy(true);
+  const change = async (key: string, action: () => Promise<unknown>) => {
+    setDoing(key);
     setTooLarge(false);
     await run(action);
-    setBusy(false);
+    setDoing(null);
     reload();
   };
-  const upload = ([file]: File[], send: (component: string) => Promise<unknown>) => {
+  const upload = (key: string, [file]: File[], send: (component: string) => Promise<unknown>) => {
     if (!file) return;
     if (file.size > MAX_BYTES) return setTooLarge(true);
-    void change(async () => send(await toBase64(file)));
+    void change(key, async () => send(await toBase64(file)));
   };
   const shown = failure ?? error;
 
@@ -49,7 +55,8 @@ export function PluginsPage() {
           accept=".wasm"
           label={t("plugins.add")}
           disabled={busy}
-          onChoose={(files) => upload(files, createPlugin)}
+          uploading={doing === "add"}
+          onChoose={(files) => upload("add", files, createPlugin)}
         />
       }
     >
@@ -78,11 +85,12 @@ export function PluginsPage() {
                 key={plugin.name}
                 plugin={plugin}
                 busy={busy}
-                onReplace={(files) => upload(files, (file) => replacePlugin(plugin.name, plugin.version, file))}
-                onChange={(active, settings) =>
-                  void change(() => updatePlugin(plugin.name, plugin.version, active, settings))
+                doing={PARTS.find((part) => doing === `${part} ${plugin.name}`)}
+                onReplace={(files) => upload(`replace ${plugin.name}`, files, (file) => replacePlugin(plugin.name, plugin.version, file))}
+                onChange={(part, active, settings) =>
+                  void change(`${part} ${plugin.name}`, () => updatePlugin(plugin.name, plugin.version, active, settings))
                 }
-                onDelete={() => void change(() => deletePlugin(plugin.name))}
+                onDelete={() => void change(`delete ${plugin.name}`, () => deletePlugin(plugin.name))}
               />
             ))}
           </EntryList>
@@ -95,11 +103,12 @@ export function PluginsPage() {
 function Installed(props: {
   plugin: Plugin;
   busy: boolean;
+  doing: Part | undefined;
   onReplace: (files: File[]) => void;
-  onChange: (active: boolean, settings: object) => void;
+  onChange: (part: Part, active: boolean, settings: object) => void;
   onDelete: () => void;
 }) {
-  const { plugin, busy, onReplace, onChange, onDelete } = props;
+  const { plugin, busy, doing, onReplace, onChange, onDelete } = props;
   const { name, about, active } = plugin;
   const t = useTexts();
   const [deleting, setDeleting] = useState(false);
@@ -114,7 +123,7 @@ function Installed(props: {
       kind={LOOKS.plugin}
       title={name}
       meta={visible(about.version)}
-      badges={<Badge tone={active ? "ok" : undefined}>{active ? t("plugins.on") : t("plugins.off")}</Badge>}
+      badges={<Badge state={active ? "done" : "paused"}>{active ? t("plugins.on") : t("plugins.off")}</Badge>}
       description={visible(about.summary)}
       actions={
         <>
@@ -123,16 +132,17 @@ function Installed(props: {
             variant={active ? undefined : "primary"}
             purpose={active ? "remove" : "start"}
             aria-label={active ? t("plugins.turnOffNamed", { name }) : t("plugins.turnOnNamed", { name })}
-            disabled={busy}
-            onClick={() => onChange(!active, plugin.settings)}
+            {...(doing === "turn" ? LOADING : { disabled: busy })}
+            onClick={() => onChange("turn", !active, plugin.settings)}
           >
-            {active ? t("plugins.turnOff") : t("plugins.turnOn")}
+            {doing === "turn" ? t("saving") : active ? t("plugins.turnOff") : t("plugins.turnOn")}
           </Button>
           <FileButton
             accept=".wasm"
             label={t("plugins.replace")}
             name={t("plugins.replaceNamed", { name })}
             disabled={busy}
+            uploading={doing === "replace"}
             onChoose={onReplace}
           />
           <Button
@@ -162,7 +172,13 @@ function Installed(props: {
           />
         )}
         <Disclosure summary={t("plugins.settings")}>
-          <Settings key={plugin.version} plugin={plugin} busy={busy} onSave={(settings) => onChange(active, settings)} />
+          <Settings
+            key={plugin.version}
+            plugin={plugin}
+            busy={busy}
+            saving={doing === "settings"}
+            onSave={(settings) => onChange("settings", active, settings)}
+          />
         </Disclosure>
         <Disclosure summary={t("plugins.details")}>
           <dl className="contents">
@@ -189,8 +205,13 @@ function parseObject(text: string): object | undefined {
   }
 }
 
-function Settings(props: { plugin: Plugin; busy: boolean; onSave: (settings: object) => void }) {
-  const { plugin, busy, onSave } = props;
+function Settings(props: {
+  plugin: Plugin;
+  busy: boolean;
+  saving: boolean;
+  onSave: (settings: object) => void;
+}) {
+  const { plugin, busy, saving, onSave } = props;
   const t = useTexts();
   const saved = JSON.stringify(plugin.settings, null, 2);
   const [text, setText] = useState(saved);
@@ -220,8 +241,8 @@ function Settings(props: { plugin: Plugin; busy: boolean; onSave: (settings: obj
         )}
       </Field>
       <div className="row">
-        <Button small type="submit" variant="primary" disabled={busy || text === saved}>
-          {t("save")}
+        <Button small type="submit" variant="primary" {...(saving ? LOADING : { disabled: busy || text === saved })}>
+          {saving ? t("saving") : t("save")}
         </Button>
       </div>
     </form>

@@ -1,6 +1,7 @@
 import { Badge, Button, Entry, EntryList, Input, Notice } from "@uxmichael/glut";
 import { useState, type FormEvent } from "react";
 import { searchKnowledge, type ApiFailure, type FoundPassage } from "../api";
+import { LOADING } from "../files";
 import { asFailure, useFailureText } from "../hooks";
 import { useTexts } from "../i18n";
 
@@ -38,8 +39,8 @@ export function TopicSearch({ topicKey }: { topicKey: string }) {
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
-        <Button type="submit" variant="primary" disabled={searching || query.trim() === ""}>
-          {t("knowledge.search.go")}
+        <Button type="submit" variant="primary" {...(searching ? LOADING : { disabled: query.trim() === "" })}>
+          {searching ? t("knowledge.search.searching") : t("knowledge.search.go")}
         </Button>
       </form>
       {failure && <Notice kind="danger" title={word(failure)} />}
@@ -62,7 +63,7 @@ export function TopicSearch({ topicKey }: { topicKey: string }) {
               }
               badges={
                 passage.similarity !== null && (
-                  <Badge>
+                  <Badge outline>
                     {t("knowledge.search.similarity", { percent: Math.round(Math.max(0, passage.similarity) * 100) })}
                   </Badge>
                 )

@@ -78,7 +78,7 @@ export function ServerPage({ onConnected }: { onConnected: () => void }) {
                 key={address}
                 kind={LOOKS.server}
                 title={new URL(address).host}
-                badges={signedIn && <Badge tone="ok">{t("server.signedIn")}</Badge>}
+                badges={signedIn && <Badge state="done">{t("server.signedIn")}</Badge>}
                 actions={
                   <>
                     <Button small onClick={() => void connect(address)}>
