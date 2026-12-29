@@ -7,6 +7,7 @@ mod plugins;
 mod projects;
 mod settings;
 mod units;
+mod workflows;
 
 pub use extensions::*;
 pub use knowledge::*;
@@ -14,6 +15,7 @@ pub use plugins::*;
 use projects::current;
 pub use projects::*;
 pub use units::*;
+pub use workflows::*;
 
 use crate::{
     db::{self, Db, Row, Transaction},
@@ -428,6 +430,7 @@ impl Store {
     pub async fn delete_user(&self, id: Uuid) -> ApiResult<()> {
         let mut transaction = self.db.begin().await?;
         projects::forget_user(&mut transaction, id).await?;
+        workflows::forget_user(&mut transaction, id).await?;
         found(transaction.execute("DELETE FROM users WHERE id = $1", values![id]).await?)?;
         self.commit(transaction).await?;
         Ok(())

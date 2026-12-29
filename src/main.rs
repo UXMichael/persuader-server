@@ -26,6 +26,7 @@ mod tests;
 mod units;
 mod update;
 mod web;
+mod workflows;
 
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -208,6 +209,7 @@ fn router(app: App) -> Router {
     let dynamic = api::router()
         .merge(projects::router())
         .merge(units::router())
+        .merge(workflows::router())
         .merge(live::router())
         .merge(knowledge::router())
         .merge(extensions::router())
