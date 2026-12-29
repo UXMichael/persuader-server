@@ -7222,7 +7222,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -7276,7 +7276,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server-desktop"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "anyhow",
  "persuader-client",
