@@ -293,14 +293,14 @@ async fn remove_member(
 // Projects
 
 /// A project that the caller may see.
-struct OpenProject {
-    project: Project,
+pub struct OpenProject {
+    pub project: Project,
     unit: Unit,
     parent: Option<Parent>,
     teams: Vec<Uuid>,
-    manage: bool,
-    /// Whether the caller works on its boards, or only sees them.
-    work: bool,
+    pub manage: bool,
+    /// Whether the caller works on its boards and workflows, or only sees them.
+    pub work: bool,
     admin: bool,
 }
 
@@ -319,7 +319,7 @@ impl OpenProject {
     }
 }
 
-async fn open_project(app: &App, caller: &Caller, id: Uuid) -> ApiResult<OpenProject> {
+pub async fn open_project(app: &App, caller: &Caller, id: Uuid) -> ApiResult<OpenProject> {
     let project = app.store.project(id).await?.ok_or(ApiError::NotFound)?;
     OpenProject::new(&Rights::of(app, caller).await?, project).ok_or(ApiError::NotFound)
 }

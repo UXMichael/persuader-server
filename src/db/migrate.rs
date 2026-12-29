@@ -28,6 +28,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 8, name: "live boards", sql: include_str!("../../migrations/0008_live_boards.sql") },
     Migration { version: 9, name: "plugins", sql: include_str!("../../migrations/0009_plugins.sql") },
     Migration { version: 10, name: "settings", sql: include_str!("../../migrations/0010_settings.sql") },
+    Migration { version: 11, name: "workflows", sql: include_str!("../../migrations/0011_workflows.sql") },
 ];
 
 /// The version of the tables that this program works with.

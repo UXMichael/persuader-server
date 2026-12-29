@@ -7222,7 +7222,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -7249,6 +7249,7 @@ dependencies = [
  "persuader-extensions",
  "persuader-knowledge",
  "persuader-package",
+ "persuader-workflows",
  "rand 0.9.5",
  "reqwest 0.12.28",
  "rust-embed",
@@ -7275,7 +7276,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server-desktop"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "anyhow",
  "persuader-client",
@@ -7285,6 +7286,15 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-opener",
  "tokio",
+]
+
+[[package]]
+name = "persuader-workflows"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

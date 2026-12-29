@@ -1937,3 +1937,148 @@ async fn components_that_are_no_plugins_are_refused_with_the_reason() {
         assert!(message.contains(reason), "{reason}: {message}");
     }
 }
+
+// Workflows
+
+fn agent_step(id: &str, agent: &str) -> Value {
+    json!({ "id": id, "name": id, "x": 0, "y": 0, "kind": "agent", "agent": agent, "task": "Do it" })
+}
+
+/// Steps one after the other.
+fn chain(steps: Vec<Value>) -> Value {
+    let mut from = json!("start");
+    let lines = steps.iter().enumerate().map(|(index, step)| {
+        let line = json!({ "id": format!("l{index}"), "from": from, "to": step["id"] });
+        from = step["id"].clone();
+        line
+    });
+    let lines: Vec<_> = lines.collect();
+    json!({ "format": 1, "steps": steps, "lines": lines })
+}
+
+/// A project of a team with these members; returns its path.
+async fn team_project(app: &App, admin: &str, members: &[Uuid]) -> String {
+    let team = create(app, "/api/v1/teams", admin, json!({ "name": "Web" })).await;
+    for member in members {
+        let path = format!("/api/v1/teams/{team}/members/{member}");
+        assert_eq!(status(app, Method::PUT, &path, admin, json!({ "role": "member" })).await, 204);
+    }
+    let project = create(app, "/api/v1/projects", admin, json!({ "name": "Shop", "teams": [team] })).await;
+    format!("/api/v1/projects/{project}")
+}
+
+#[tokio::test]
+async fn members_draw_workflows_and_every_change_is_a_version() {
+    let db = ready().await;
+    let app = app(&db, &[]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let (bob_id, bob) = user(&app, "bob", Role::User).await;
+    let (_, eve) = user(&app, "eve", Role::User).await;
+    let project = team_project(&app, &admin, &[bob_id]).await;
+    let (agents, workflows) = (format!("{project}/agents"), format!("{project}/workflows"));
+
+    let tester = json!({ "name": "Tester", "definition": { "role": "You test.", "mode": "ask",
+        "servers": [{ "name": "git", "command": "uvx", "env": ["GITHUB_TOKEN"] }] } });
+    assert_eq!(status(&app, Method::POST, &agents, &eve, tester.clone()).await, 404);
+    let agent = create(&app, &agents, &bob, tester.clone()).await;
+    assert_eq!(status(&app, Method::POST, &agents, &bob, tester).await, 409);
+    let secret = json!({ "name": "B", "definition": { "servers": [
+        { "name": "git", "command": "uvx", "env": ["TOKEN=secret"] }] } });
+    assert_eq!(status(&app, Method::POST, &agents, &bob, secret).await, 422);
+
+    // A draft that cannot run yet is saved, one with a fault is not.
+    let build = create(&app, &workflows, &bob, json!({ "name": "Build" })).await;
+    let path = format!("/api/v1/workflows/{build}");
+    let mut broken = chain(vec![agent_step("a", &agent)]);
+    broken["lines"][0]["to"] = json!("nowhere");
+    let change = |definition: &Value, version: i64| json!({ "name": "Build", "definition": definition, "version": version });
+    assert_eq!(status(&app, Method::PUT, &path, &bob, change(&broken, 1)).await, 422);
+    let stranger = chain(vec![agent_step("a", &Uuid::new_v4().to_string())]);
+    assert_eq!(status(&app, Method::PUT, &path, &bob, change(&stranger, 1)).await, 422);
+    let first = chain(vec![agent_step("Prüfen", &agent)]);
+    assert_eq!(status(&app, Method::PUT, &path, &eve, change(&first, 1)).await, 404);
+    assert_eq!(status(&app, Method::PUT, &path, &bob, change(&first, 1)).await, 204);
+    assert_eq!(status(&app, Method::PUT, &path, &bob, change(&first, 1)).await, 409);
+
+    let seen = read(&app, &workflows, &bob).await.body;
+    assert_eq!((&seen["work"], &seen["workflows"][0]["version"]), (&json!(true), &json!(2)));
+    assert_eq!(seen["workflows"][0]["definition"]["steps"][0]["name"], "Prüfen");
+    assert_eq!(seen["workflows"][0]["author"], "bob");
+    assert_eq!(seen["agents"][0]["definition"]["servers"][0]["env"], json!(["GITHUB_TOKEN"]));
+    let versions = read(&app, &format!("{path}/versions"), &bob).await.body;
+    assert_eq!(
+        versions.as_array().unwrap().iter().map(|v| v["version"].as_i64().unwrap()).collect::<Vec<_>>(),
+        [2, 1]
+    );
+    assert_eq!(read(&app, &format!("{path}/versions/1"), &bob).await.body["steps"], json!([]));
+    assert_eq!(status(&app, Method::GET, &format!("{path}/versions/1"), &eve, Value::Null).await, 404);
+
+    // Another workflow as a step, but never itself, also not around a corner.
+    let uses = |id: &str| {
+        chain(vec![json!({ "id": "w", "name": "w", "x": 0, "y": 0, "kind": "workflow", "workflow": id })])
+    };
+    let release =
+        create(&app, &workflows, &bob, json!({ "name": "Release", "definition": uses(&build) })).await;
+    assert_eq!(status(&app, Method::PUT, &path, &bob, change(&uses(&build), 2)).await, 422);
+    assert_eq!(status(&app, Method::PUT, &path, &bob, change(&uses(&release), 2)).await, 422);
+
+    // What is in use stays.
+    let agent_path = format!("{agents}/{agent}");
+    let refused = send(&app, Method::DELETE, &agent_path, &bob, Value::Null).await;
+    assert_eq!(refused.body["issues"], json!([{ "path": "used_by", "message": "Build" }]));
+    assert_eq!(status(&app, Method::DELETE, &path, &bob, Value::Null).await, 422);
+    assert_eq!(
+        status(&app, Method::DELETE, &format!("/api/v1/workflows/{release}"), &bob, Value::Null).await,
+        204
+    );
+    assert_eq!(status(&app, Method::DELETE, &path, &bob, Value::Null).await, 204);
+    assert_eq!(status(&app, Method::DELETE, &agent_path, &bob, Value::Null).await, 204);
+}
+
+#[tokio::test]
+async fn a_run_is_written_only_by_who_started_it() {
+    let db = ready().await;
+    let app = app(&db, &[]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let (bob_id, bob) = user(&app, "bob", Role::User).await;
+    let (cid_id, cid) = user(&app, "cid", Role::User).await;
+    let (_, eve) = user(&app, "eve", Role::User).await;
+    let project = team_project(&app, &admin, &[bob_id, cid_id]).await;
+    let agent =
+        create(&app, &format!("{project}/agents"), &bob, json!({ "name": "A", "definition": {} })).await;
+    let new = json!({ "name": "Build", "definition": chain(vec![agent_step("a", &agent)]) });
+    let workflow = create(&app, &format!("{project}/workflows"), &bob, new).await;
+
+    let path = format!("/api/v1/runs/{}", Uuid::new_v4());
+    let draft = |revision: i64, state: &str, result: &str| {
+        json!({ "workflow_id": workflow, "workflow_version": 1, "revision": revision, "state": state,
+            "task": "A shop", "started_at": "2026-12-29T10:00:00Z", "records": [{ "step": "a", "round": 1,
+            "name": "a", "state": "done", "result": result, "cost": 0.25, "started_at": 1 }] })
+    };
+    assert_eq!(status(&app, Method::PUT, &path, &eve, draft(1, "running", "")).await, 404);
+    assert_eq!(status(&app, Method::PUT, &path, &bob, draft(1, "running", "half")).await, 204);
+    assert_eq!(status(&app, Method::PUT, &path, &cid, draft(9, "done", "forged")).await, 404);
+    assert_eq!(status(&app, Method::PUT, &path, &bob, draft(3, "done", "all")).await, 204);
+    // It arrives late and changes nothing.
+    assert_eq!(status(&app, Method::PUT, &path, &bob, draft(2, "running", "more")).await, 204);
+    let mut unknown = draft(4, "done", "all");
+    unknown["workflow_version"] = json!(7);
+    assert_eq!(status(&app, Method::PUT, &path, &bob, unknown).await, 422);
+
+    let seen = read(&app, &path, &cid).await.body;
+    assert_eq!(
+        (&seen["state"], &seen["user"], &seen["task"]),
+        (&json!("done"), &json!("bob"), &json!("A shop"))
+    );
+    assert_eq!((&seen["records"][0]["result"], &seen["records"][0]["cost"]), (&json!("all"), &json!(0.25)));
+    let runs = format!("/api/v1/workflows/{workflow}/runs");
+    assert_eq!(read(&app, &runs, &cid).await.body[0]["revision"], 3);
+    assert_eq!(status(&app, Method::GET, &path, &eve, Value::Null).await, 404);
+
+    // It stays when the user goes.
+    app.store.delete_user(bob_id).await.unwrap();
+    assert_eq!(read(&app, &runs, &cid).await.body[0]["user"], Value::Null);
+    assert_eq!(status(&app, Method::DELETE, &path, &cid, Value::Null).await, 403);
+    assert_eq!(status(&app, Method::DELETE, &path, &admin, Value::Null).await, 204);
+    assert_eq!(status(&app, Method::DELETE, &project, &admin, Value::Null).await, 204);
+}

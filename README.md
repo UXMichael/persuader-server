@@ -9,6 +9,7 @@ servers. Administrators manage the users and their profiles.
 - **Portfolios, programmes and projects** after PM², with its roles, phases and documents, see
   [below](#portfolios-programmes-and-projects-after-pm)
 - **Teams and Kanban boards**, any number for each project, see [below](#projects-teams-and-boards)
+- **Workflows of agents**, drawn by the people of a project and run by the workbench, see [below](#workflows-of-agents)
 - **Desktop app** for Windows, macOS (Apple Silicon) and Linux with the same interface
 - **Installer** in the browser for database, sign-in and administrator, see [below](#install)
 - **Sign-in** with Keycloak, Microsoft Entra ID, GitHub, GitLab and Google
@@ -278,6 +279,41 @@ documents and teams show the changes of others at once: the server tells every o
 (`/api/v1/live`), also about changes that were made at another server with the same database, after half a second at
 most. Without a connection the page asks every ten seconds. The agents of persuader do not work on these boards yet;
 its own boards stay separate until then.
+
+## Workflows of agents
+
+A project can have agents (a role, a model, whether they may change files, and MCP servers) and workflows in which they
+work. A workflow has steps and lines between them, in any shape:
+
+| Step | |
+|---|---|
+| Agent | does a task. Texts insert the results of other steps with `{{name}}` and the input of the run with `{{input}}` |
+| Decision | goes on along one of its lines, chosen by rules or by an agent |
+| Approval | waits until a person approves, or sends it back with a note |
+| Other workflow | a whole workflow as one step |
+
+Several lines from one step run at the same time, and a step with several lines to it waits for all that are on their
+way. Lines may lead back; each workflow has a highest number of rounds, so that every loop ends.
+
+- **The server runs nothing.** It keeps the drawing with all versions and what each run has done. The
+  [workbench](https://github.com/UXMichael/persuader-workbench) runs a workflow on the computer of the user, with their
+  models and approval rules.
+- Whoever works in the project may see, change and start its workflows; those above it only look. Only the user who
+  started a run writes to it.
+- Every change is a new version, and a run stays with the version it began with.
+- Agents hold no keys, only the names of environment variables.
+- An agent or workflow that is a step somewhere cannot be deleted.
+
+| Request | |
+|---|---|
+| `GET /api/v1/projects/<id>/workflows` | the workflows and agents of a project |
+| `POST /api/v1/projects/<id>/workflows`, `PUT`, `DELETE /api/v1/workflows/<id>` | with `name`, `description`, `definition`; `PUT` with the `version` that was changed |
+| `GET /api/v1/workflows/<id>/versions/<number>` | an earlier drawing |
+| `POST /api/v1/projects/<id>/agents`, `PUT`, `DELETE .../agents/<id>` | the same for agents |
+| `GET /api/v1/workflows/<id>/runs`, `GET /api/v1/runs/<id>` | the runs, and one with the result of each step |
+| `PUT /api/v1/runs/<id>` | the whole run as the tool knows it; a lower `revision` than the saved one changes nothing |
+
+The format is in [`crates/persuader-workflows`](crates/persuader-workflows), which the tools use, too.
 
 ## Portfolios, programmes and projects after PM²
 

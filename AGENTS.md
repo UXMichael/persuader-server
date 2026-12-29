@@ -32,6 +32,7 @@ src/                  the server (axum)
                       to passages), words.rs (keywords, BM25), embeddings.rs (embedding model), index.rs (LanceDB)
   projects.rs         teams, projects, boards and work items: who may see and change what (`Rights`)
   pm2.rs              PM²: roles and their rights, statuses, phase gates, documents; no database
+  workflows.rs        workflows of agents, their versions and runs; the server runs nothing
   units.rs            requests for portfolios, programmes, roles, steps, documents and decisions
   db/                 one interface to PostgreSQL, MariaDB, SQL Server and Oracle; migrate.rs applies migrations/
   backup.rs           saves the database to a file and reads it back, also into another kind of database
@@ -44,6 +45,9 @@ crates/persuader-client/
                       in the keychain, device keys, requests
 crates/persuader-package/
                       files of an extension on the way between server and tools; both check the paths with it
+crates/persuader-workflows/
+                      the format of agents, workflows and runs with its checks: `faults` (cannot be saved) and `gaps` (cannot
+                      run yet); the workbench runs workflows with it
 desktop/              Tauri app: web/ in a window; its Rust side holds the token and sends the requests
 web/                  React interface for browser and desktop app; api.ts has all calls, locales/ its texts (DE, EN),
                       kinds.tsx the color and icon of each kind of thing.
@@ -102,6 +106,11 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   shows them, too. Change its `api.ts` together with the interface here, and keep the interface compatible: a
   workbench can be older or newer than the server.
 - What a role may do is decided in `src/pm2.rs` only; the interface shows what the answers allow.
+- The workbench pins `crates/persuader-workflows` at a commit, and old workflows stay saved: new parts of the format get a
+  default, and what older tools would misread counts up `FORMAT`. `packages/projects/src/workflows.ts` of
+  persuader-workbench has the same checks for the drawing.
+- Definitions of agents and workflows hold no secrets, only names of environment variables. A tool asks its user before it
+  runs the MCP servers they name.
 - `units` has a row for a project or the organisation only once somebody needs it (`lock` in `src/store/units.rs`).
 - Secrets: tokens, codes and states are stored as hashes. Never log them. Profiles hold no API keys. No secret on
   the command line.
