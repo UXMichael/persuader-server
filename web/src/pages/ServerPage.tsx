@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import { cancelConnect, chooseServer, connectServer, forgetServer, listServers } from "../api";
 import { useLoaded } from "../hooks";
 import { useTexts } from "../i18n";
+import { LOOKS } from "../kinds";
 
 export function ServerPage({ onConnected }: { onConnected: () => void }) {
   const t = useTexts();
@@ -44,7 +45,7 @@ export function ServerPage({ onConnected }: { onConnected: () => void }) {
     );
   }
   return (
-    <Panel title={t("server.title")} subtitle={t("server.subtitle")}>
+    <Panel kind={LOOKS.server} title={t("server.title")} subtitle={t("server.subtitle")}>
       <div className="stack">
         {error && (
           <Notice kind="danger" title={t("server.failed")}>
@@ -75,13 +76,11 @@ export function ServerPage({ onConnected }: { onConnected: () => void }) {
             {servers.value.map(([address, signedIn]) => (
               <Entry
                 key={address}
+                kind={LOOKS.server}
                 title={new URL(address).host}
                 badges={signedIn && <Badge tone="ok">{t("server.signedIn")}</Badge>}
                 actions={
                   <>
-                    <Button small variant="ghost" onClick={() => void forgetServer(address).then(servers.reload)}>
-                      {t("server.forget")}
-                    </Button>
                     <Button small onClick={() => void connect(address)}>
                       {t("server.signInAgain")}
                     </Button>
@@ -90,6 +89,14 @@ export function ServerPage({ onConnected }: { onConnected: () => void }) {
                         {t("server.open")}
                       </Button>
                     )}
+                    <Button
+                      small
+                      variant="ghost"
+                      purpose="remove"
+                      onClick={() => void forgetServer(address).then(servers.reload)}
+                    >
+                      {t("server.forget")}
+                    </Button>
                   </>
                 }
               />

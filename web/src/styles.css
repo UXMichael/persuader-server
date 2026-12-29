@@ -35,6 +35,14 @@ body {
   content: none;
 }
 
+/* Where not everything fits in one line, the areas have the second one for themselves. */
+@media (max-width: 1560px) {
+  .g-nav > .g-nav__links {
+    order: 1;
+    width: 100%;
+  }
+}
+
 .nav-end {
   display: flex;
   flex-wrap: wrap;
@@ -78,6 +86,10 @@ body {
 }
 
 .stack > .g-segment {
+  justify-self: start;
+}
+
+.back {
   justify-self: start;
 }
 

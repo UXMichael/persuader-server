@@ -14,6 +14,7 @@ import {
 import { FileButton, toBase64, visible } from "../files";
 import { useAction, useFailureText, useLoaded } from "../hooks";
 import { formatBytes, formatDate, useTexts } from "../i18n";
+import { LOOKS } from "../kinds";
 import { Question } from "../Question";
 
 /** Of all files together, as the server allows it. */
@@ -61,6 +62,7 @@ export function ExtensionsPage({ isAdmin }: { isAdmin: boolean }) {
 
   return (
     <Panel
+      kind={LOOKS.extension}
       title={t("extensions.title")}
       subtitle={t("extensions.subtitle")}
       actions={
@@ -138,6 +140,7 @@ function Offered(props: {
       : t("extensions.nobody");
   return (
     <Entry
+      kind={LOOKS.extension}
       title={name}
       meta={visible(contents.version)}
       badges={isAdmin && <Badge tone={everyone || extension.teams.length > 0 ? undefined : "warn"}>{reach}</Badge>}
@@ -155,6 +158,7 @@ function Offered(props: {
             <Button
               small
               variant="ghost"
+              purpose="remove"
               aria-label={t("extensions.deleteNamed", { name })}
               disabled={busy}
               onClick={() => setDeleting(true)}

@@ -1,8 +1,10 @@
-import { Approval, Badge, Button, Entry, EntryList, Notice, Panel } from "@uxmichael/glut";
+import { Approval, Badge, Button, Entry, EntryList, Notice, Panel, PlusIcon } from "@uxmichael/glut";
 import { useCallback, useState } from "react";
 import { deleteProfile, listProfiles, listUsers, type ApiFailure, type Profile } from "../api";
-import { asFailure, navigate, useFailureText, useLoaded } from "../hooks";
+import { BackLink } from "../BackLink";
+import { asFailure, useFailureText, useLoaded } from "../hooks";
 import { formatDate, useTexts } from "../i18n";
+import { LOOKS } from "../kinds";
 import { ProfileEditor } from "./ProfileEditor";
 
 /** The environment profiles of a user: `me`, or for administrators the id of another one. */
@@ -43,17 +45,15 @@ export function ProfilesPage({ user }: { user: string }) {
   };
   const shown = failure ?? error;
 
-  return (
+  const list = (
     <Panel
+      kind={LOOKS.profile}
       title={owner ? t("profiles.titleOf", { name: owner }) : t("profiles.title")}
       subtitle={t("profiles.subtitle")}
       actions={
-        <div className="row">
-          {user !== "me" && <Button onClick={() => navigate("/users")}>{t("profiles.back")}</Button>}
-          <Button variant="primary" onClick={() => setEditing("new")}>
-            {t("profiles.new")}
-          </Button>
-        </div>
+        <Button variant="primary" purpose="start" icon={<PlusIcon />} onClick={() => setEditing("new")}>
+          {t("profiles.new")}
+        </Button>
       }
     >
       <div className="stack">
@@ -83,22 +83,24 @@ export function ProfilesPage({ user }: { user: string }) {
             {profiles.map((profile) => (
               <Entry
                 key={profile.id}
+                kind={LOOKS.profile}
                 title={profile.name}
                 meta={t("profiles.changed", { date: formatDate(profile.updated_at) })}
                 badges={<Badge>{t("profiles.settings", { count: Object.keys(profile.config as object).length })}</Badge>}
                 description={profile.description}
                 actions={
                   <>
+                    <Button small aria-label={`${t("profiles.edit")}: ${profile.name}`} onClick={() => setEditing(profile)}>
+                      {t("profiles.edit")}
+                    </Button>
                     <Button
                       small
                       variant="ghost"
+                      purpose="remove"
                       aria-label={`${t("profiles.delete")}: ${profile.name}`}
                       onClick={() => setDeleting(profile)}
                     >
                       {t("profiles.delete")}
-                    </Button>
-                    <Button small aria-label={`${t("profiles.edit")}: ${profile.name}`} onClick={() => setEditing(profile)}>
-                      {t("profiles.edit")}
                     </Button>
                   </>
                 }
@@ -108,5 +110,12 @@ export function ProfilesPage({ user }: { user: string }) {
         )}
       </div>
     </Panel>
+  );
+  if (user === "me") return list;
+  return (
+    <div className="stack">
+      <BackLink to="/users">{t("profiles.back")}</BackLink>
+      {list}
+    </div>
   );
 }

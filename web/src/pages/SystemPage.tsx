@@ -3,6 +3,7 @@ import { useState } from "react";
 import { findUpdates, getSystem, type ApiFailure, type System, type Updates } from "../api";
 import { asFailure, useFailureText, useLoaded } from "../hooks";
 import { formatDate, useTexts } from "../i18n";
+import { LOOKS } from "../kinds";
 
 /** Shows servers, database and updates. An update is started on the server itself, not here. */
 export function SystemPage() {
@@ -27,7 +28,7 @@ function Servers({ system }: { system: System }) {
       ? t("system.tablesPending", { count: tables.pending.length })
       : t("system.tablesReady");
   return (
-    <Panel title={t("system.title")} subtitle={t("system.subtitle")}>
+    <Panel kind={LOOKS.server} title={t("system.title")} subtitle={t("system.subtitle")}>
       <div className="stack">
         <StatGroup>
           <Stat small label={t("system.version")} value={version} />

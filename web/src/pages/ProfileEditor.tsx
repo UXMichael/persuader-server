@@ -3,6 +3,7 @@ import { useState, type FormEvent } from "react";
 import { createProfile, updateProfile, type ApiFailure, type Profile } from "../api";
 import { asFailure, useFailureText } from "../hooks";
 import { useTexts } from "../i18n";
+import { LOOKS } from "../kinds";
 
 const format = (config: unknown) => JSON.stringify(config, null, 2);
 
@@ -60,7 +61,11 @@ export function ProfileEditor(props: {
     ));
 
   return (
-    <Panel title={profile ? t("editor.edit", { name: profile.name }) : t("profiles.new")} subtitle={t("editor.subtitle")}>
+    <Panel
+      kind={LOOKS.profile}
+      title={profile ? t("editor.edit", { name: profile.name }) : t("profiles.new")}
+      subtitle={t("editor.subtitle")}
+    >
       <form className="stack" onSubmit={(event) => void save(event)}>
         {failure && failure.code !== "invalid" && failure.code !== "name_taken" && (
           <Notice kind="danger" title={word(failure)} />

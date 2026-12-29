@@ -45,7 +45,8 @@ crates/persuader-client/
 crates/persuader-package/
                       files of an extension on the way between server and tools; both check the paths with it
 desktop/              Tauri app: web/ in a window; its Rust side holds the token and sends the requests
-web/                  React interface for browser and desktop app; api.ts has all calls, locales/ its texts (DE, EN).
+web/                  React interface for browser and desktop app; api.ts has all calls, locales/ its texts (DE, EN),
+                      kinds.tsx the color and icon of each kind of thing.
                       Portfolios, projects, teams and boards are pages of workbench/packages/projects
 docker/keycloak/      test realm, imported by compose.yaml
 docker/caddy/         HTTPS and a public address for tests, used by compose.public.yaml
@@ -90,6 +91,8 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   change.
 - Interface: use Glut. A new component that is useful elsewhere goes into `packages/glut` of persuader-workbench,
   with stories. Texts are only in `web/src/locales/`, in both languages.
+- Each kind of thing (profile, project, topic, ...) has its own color and icon, from `web/src/kinds.tsx` only. Red, amber and
+  green are for states. The shape of a button is its `purpose`, see `workbench/packages/glut/README.md`.
 - The skill `modern-web-guidance` (`.claude/skills/`, by Google Chrome) helps with HTML, CSS and browser APIs. Glut and
   the rules here come first: what it suggests becomes part of a Glut component with its tokens, without new
   dependencies or polyfills. The pages run in WebView2, WKWebView and WebKitGTK of the desktop app and in any browser, so

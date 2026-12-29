@@ -1,5 +1,5 @@
 // Choosing files, and showing texts from files that others wrote.
-import { Button } from "@uxmichael/glut";
+import { Button, PlusIcon } from "@uxmichael/glut";
 import { useRef } from "react";
 
 /** React does not know this attribute: the user chooses a folder instead of files. */
@@ -54,6 +54,8 @@ export function FileButton(props: {
       <Button
         small={!primary}
         variant={primary ? "primary" : undefined}
+        purpose={primary ? "start" : undefined}
+        icon={primary && <PlusIcon />}
         aria-label={name}
         disabled={disabled}
         onClick={() => input.current?.click()}

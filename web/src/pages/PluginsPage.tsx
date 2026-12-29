@@ -4,6 +4,7 @@ import { createPlugin, deletePlugin, listPlugins, replacePlugin, updatePlugin, t
 import { FileButton, toBase64, visible } from "../files";
 import { useAction, useFailureText, useLoaded } from "../hooks";
 import { formatBytes, formatDate, useTexts, type Key } from "../i18n";
+import { LOOKS } from "../kinds";
 import { Question } from "../Question";
 
 /** As the server allows it. */
@@ -39,6 +40,7 @@ export function PluginsPage() {
 
   return (
     <Panel
+      kind={LOOKS.plugin}
       title={t("plugins.title")}
       subtitle={t("plugins.subtitle")}
       actions={
@@ -109,6 +111,7 @@ function Installed(props: {
   ];
   return (
     <Entry
+      kind={LOOKS.plugin}
       title={name}
       meta={visible(about.version)}
       badges={<Badge tone={active ? "ok" : undefined}>{active ? t("plugins.on") : t("plugins.off")}</Badge>}
@@ -118,6 +121,7 @@ function Installed(props: {
           <Button
             small
             variant={active ? undefined : "primary"}
+            purpose={active ? "remove" : "start"}
             aria-label={active ? t("plugins.turnOffNamed", { name }) : t("plugins.turnOnNamed", { name })}
             disabled={busy}
             onClick={() => onChange(!active, plugin.settings)}
@@ -134,6 +138,7 @@ function Installed(props: {
           <Button
             small
             variant="ghost"
+            purpose="remove"
             aria-label={t("plugins.deleteNamed", { name })}
             disabled={busy}
             onClick={() => setDeleting(true)}

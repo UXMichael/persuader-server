@@ -3,6 +3,7 @@ import { useState } from "react";
 import { deleteUser, listUsers, updateUser, type ApiFailure, type Me, type Role, type User, type UserState } from "../api";
 import { asFailure, navigate, useFailureText, useLoaded } from "../hooks";
 import { formatDate, useTexts } from "../i18n";
+import { LOOKS } from "../kinds";
 
 const TONES: Record<UserState, BadgeProps["tone"]> = { pending: "warn", active: "ok", blocked: "danger" };
 
@@ -29,6 +30,7 @@ export function UsersPage({ me }: { me: Me }) {
       <Button
         small
         variant={user.state === "pending" ? "primary" : "secondary"}
+        purpose={next === "active" ? "start" : "remove"}
         aria-label={`${label}: ${user.name}`}
         onClick={() => void run(updateUser(user.id, { state: next }))}
       >
@@ -39,7 +41,7 @@ export function UsersPage({ me }: { me: Me }) {
   const shown = failure ?? error;
 
   return (
-    <Panel title={t("users.title")} subtitle={t("users.subtitle")}>
+    <Panel kind={LOOKS.person} title={t("users.title")} subtitle={t("users.subtitle")}>
       <div className="stack">
         {shown && <Notice kind="danger" title={word(shown)} />}
         {deleting && (
@@ -117,6 +119,7 @@ export function UsersPage({ me }: { me: Me }) {
                       <Button
                         small
                         variant="ghost"
+                        purpose="remove"
                         aria-label={`${t("users.delete")}: ${user.name}`}
                         onClick={() => setDeleting(user)}
                       >

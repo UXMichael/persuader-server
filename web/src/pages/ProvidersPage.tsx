@@ -2,6 +2,7 @@ import { Badge, CodeBlock, Entry, EntryList, Notice, Panel } from "@uxmichael/gl
 import { listProviders } from "../api";
 import { useFailureText, useLoaded } from "../hooks";
 import { useTexts } from "../i18n";
+import { LOOKS } from "../kinds";
 
 /** Where each provider stands and what to enter there. The values themselves are options of the server. */
 export function ProvidersPage() {
@@ -9,12 +10,13 @@ export function ProvidersPage() {
   const word = useFailureText();
   const { value: providers, error } = useLoaded(listProviders);
   return (
-    <Panel title={t("providers.title")} subtitle={t("providers.subtitle")}>
+    <Panel kind={LOOKS.provider} title={t("providers.title")} subtitle={t("providers.subtitle")}>
       {error && <Notice kind="danger" title={word(error)} />}
       <EntryList aria-label={t("providers.title")}>
         {providers?.map(({ id, label, url, callback, ready }) => (
           <Entry
             key={id}
+            kind={LOOKS.provider}
             title={label}
             meta={url}
             badges={ready ? <Badge tone="ok">{t("providers.ready")}</Badge> : <Badge tone="warn">{t("providers.open")}</Badge>}
