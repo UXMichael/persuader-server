@@ -12,6 +12,7 @@ mod error;
 mod extensions;
 mod knowledge;
 mod live;
+mod milestones;
 mod plugins;
 mod pm2;
 mod profiles;
@@ -208,6 +209,7 @@ fn router(app: App) -> Router {
     let header = |name, value| SetResponseHeaderLayer::overriding(name, HeaderValue::from_static(value));
     let dynamic = api::router()
         .merge(projects::router())
+        .merge(milestones::router())
         .merge(units::router())
         .merge(workflows::router())
         .merge(live::router())

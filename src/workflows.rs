@@ -62,6 +62,8 @@ struct Workflows {
     project: Named,
     /// Whether the caller may change and run them.
     work: bool,
+    /// This server knows [`persuader_workflows::ProjectAccess`]; clients do not offer it without the key.
+    project_access: bool,
     agents: Vec<WorkflowAgent>,
     workflows: Vec<SavedWorkflow>,
 }
@@ -77,6 +79,7 @@ async fn workflows(
         workflows: app.store.workflows(id).await?,
         project: Named { id, name: open.project.name },
         work: open.work,
+        project_access: true,
     }))
 }
 

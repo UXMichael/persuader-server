@@ -3,6 +3,7 @@
 
 mod extensions;
 mod knowledge;
+mod milestones;
 mod plugins;
 mod projects;
 mod settings;
@@ -11,6 +12,7 @@ mod workflows;
 
 pub use extensions::*;
 pub use knowledge::*;
+pub use milestones::*;
 pub use plugins::*;
 use projects::current;
 pub use projects::*;

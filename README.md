@@ -277,12 +277,23 @@ that boards of persuader have. Everybody can move, change, assign and comment on
 Leads see the names and email addresses of all active users, to find new members. Boards, projects, portfolios,
 documents and teams show the changes of others at once: the server tells every open page over a WebSocket
 (`/api/v1/live`), also about changes that were made at another server with the same database, after half a second at
-most. Without a connection the page asks every ten seconds. The agents of persuader do not work on these boards yet;
-its own boards stay separate until then.
+most. Without a connection the page asks every ten seconds. Agents work on these boards
+as steps of [workflows](#workflows-of-agents); the boards that persuader keeps in files stay separate.
+
+A project also has **milestones**: a name, what is reached with it, and the day by which that is to happen. A work item
+of any board can lead to one, and the page of the project shows how much of that work is done. Everybody who works in the
+project may change them. A milestone counts as reached when somebody says so, not when its work is done.
+
+| Request | |
+|---|---|
+| `GET /api/v1/projects/<id>` | also has its `milestones` with the numbers of `open` and `done` work items |
+| `POST /api/v1/projects/<id>/milestones`, `PUT`, `DELETE /api/v1/milestones/<id>` | with `name`, `description`, `due` (a day such as `2027-03-31`), `reached`; `PUT` with the `version` that was changed |
+| `POST /api/v1/boards/<id>/items`, `PUT .../items/<number>` | with `milestone_id`; `PUT` without this key changes nothing about it |
 
 ## Workflows of agents
 
-A project can have agents (a role, a model, whether they may change files, and MCP servers) and workflows in which they
+A project can have agents (a role, a model, whether they may change files, what they may do with the project, and MCP
+servers) and workflows in which they
 work. A workflow has steps and lines between them, in any shape:
 
 | Step | |
@@ -301,6 +312,9 @@ way. Lines may lead back; each workflow has a highest number of rounds, so that 
 - Whoever works in the project may see, change and start its workflows; those above it only look. Only the user who
   started a run writes to it.
 - Every change is a new version, and a run stays with the version it began with.
+- An agent can be allowed to read the project or to change it: to create boards, work items and milestones, and to change
+  them. The workbench gives it the tools for that and sends the requests with the sign-in of the user who runs the
+  workflow, so the agent can do no more than they can. Nothing is changed before they have approved it.
 - Agents hold no keys, only the names of environment variables.
 - An agent or workflow that is a step somewhere cannot be deleted.
 
