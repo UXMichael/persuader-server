@@ -31,6 +31,7 @@ src/                  the server (axum)
   knowledge/          topics with documents and their search: mod.rs (search, computing vectors), api.rs, text.rs (documents
                       to passages), words.rs (keywords, BM25), embeddings.rs (embedding model), index.rs (LanceDB)
   projects.rs         teams, projects, boards and work items: who may see and change what (`Rights`)
+  attachments.rs      files at work items, and their text in pieces for agents
   pm2.rs              PM²: roles and their rights, statuses, phase gates, documents; no database
   milestones.rs       requests for the milestones of projects
   workflows.rs        workflows of agents, their versions and runs; the server runs nothing
@@ -112,6 +113,8 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   persuader-workbench has the same checks for the drawing.
 - Definitions of agents and workflows hold no secrets, only names of environment variables. A tool asks its user before it
   runs the MCP servers they name.
+- `work_items.agent` is a name such as "Claude", never an account, and gives no rights. A work item has an assignee or an
+  agent, not both.
 - `ProjectAccess` of an agent says which tools the workbench gives it, no more: the server only knows the user behind a
   request, and decides by their rights.
 - `work_items.milestone_id` has no foreign key (SQL Server): read it only through a join with `milestones`.

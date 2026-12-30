@@ -7,7 +7,7 @@
 mod api;
 mod embeddings;
 mod index;
-mod text;
+pub mod text;
 pub mod words;
 
 pub use api::router;

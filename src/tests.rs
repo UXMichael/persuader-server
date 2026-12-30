@@ -70,7 +70,7 @@ async fn send(app: &App, method: Method, path: &str, credential: &str, body: Val
 async fn call(app: &App, request: Request<Body>) -> Answer {
     let response = router(app.clone()).oneshot(request).await.unwrap();
     let (status, headers) = (response.status(), response.headers().clone());
-    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 8 << 20).await.unwrap();
     Answer { status, headers, body: serde_json::from_slice(&bytes).unwrap_or(Value::Null) }
 }
 
@@ -1274,6 +1274,126 @@ async fn work_items_lead_to_the_milestones_of_their_project() {
         status(&app, Method::DELETE, &format!("/api/v1/milestones/{beta}"), &admin, Value::Null).await,
         404
     );
+}
+
+#[tokio::test]
+async fn work_items_have_a_priority_and_can_go_to_an_agent() {
+    let db = ready().await;
+    let app = app(&db, &[]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let (bob_id, bob) = user(&app, "bob", Role::User).await;
+    let (_, eve) = user(&app, "eve", Role::User).await;
+    let project = team_project(&app, &admin, &[bob_id]).await;
+    let board = create(&app, &format!("{project}/boards"), &admin, json!({ "name": "Sprint" })).await;
+    let board = format!("/api/v1/boards/{board}");
+    let (items, first) = (format!("{board}/items"), format!("{board}/items/1"));
+    let new = |more: Value| {
+        let mut item = json!({ "kind": "task", "title": "One", "lane": "ready" });
+        item.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        item
+    };
+    let wrong = new(json!({ "priority": "urgent" }));
+    assert_eq!(status(&app, Method::POST, &items, &bob, wrong).await, 422);
+    let wrong = new(json!({ "agent": "x".repeat(41) }));
+    assert_eq!(status(&app, Method::POST, &items, &bob, wrong).await, 422);
+    let claude = new(json!({ "priority": "must", "agent": " Claude " }));
+    assert_eq!(status(&app, Method::POST, &items, &bob, claude).await, 201);
+    let seen = async || {
+        let item = read(&app, &board, &bob).await.body["items"][0].take();
+        (item["priority"].clone(), item["agent"].clone(), item["assignee_id"].clone())
+    };
+    assert_eq!(seen().await, (json!("must"), json!("Claude"), Value::Null));
+
+    let robot = new(json!({ "agent": "Robot" }));
+    assert_eq!(status(&app, Method::POST, &items, &bob, robot).await, 201);
+    assert_eq!(read(&app, &board, &bob).await.body["agents"], json!(["Claude", "Robot"]));
+
+    let work = "/api/v1/work?agent=claude";
+    let found = read(&app, work, &bob).await.body;
+    assert_eq!(found.as_array().unwrap().len(), 1);
+    assert_eq!(
+        (&found[0]["project"]["name"], &found[0]["board"]["name"]),
+        (&json!("Shop"), &json!("Sprint"))
+    );
+    assert_eq!((&found[0]["number"], &found[0]["title"]), (&json!(1), &json!("One")));
+    assert_eq!(read(&app, work, &eve).await.body, json!([]));
+
+    // A client that knows neither changes neither, until it gives the item to somebody.
+    let change = |version: i64, assignee: Value| json!({ "kind": "bug", "title": "One", "version": version, "assignee_id": assignee });
+    assert_eq!(status(&app, Method::PUT, &first, &bob, change(1, Value::Null)).await, 204);
+    assert_eq!(seen().await, (json!("must"), json!("Claude"), Value::Null));
+    assert_eq!(status(&app, Method::PUT, &first, &bob, change(2, json!(bob_id))).await, 204);
+    assert_eq!(seen().await, (json!("must"), Value::Null, json!(bob_id)));
+    let mut back = change(3, Value::Null);
+    back["agent"] = json!("Claude");
+    back["priority"] = Value::Null;
+    assert_eq!(status(&app, Method::PUT, &first, &bob, back).await, 204);
+    assert_eq!(seen().await, (Value::Null, json!("Claude"), Value::Null));
+
+    let done = json!({ "lane": "done", "before": null });
+    assert_eq!(status(&app, Method::POST, &format!("{first}/move"), &bob, done).await, 204);
+    assert_eq!(read(&app, work, &bob).await.body, json!([]));
+}
+
+#[tokio::test]
+async fn work_items_have_attachments() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let db = ready().await;
+    let app = app(&db, &[]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let (bob_id, bob) = user(&app, "bob", Role::User).await;
+    let (_, eve) = user(&app, "eve", Role::User).await;
+    let project = team_project(&app, &admin, &[bob_id]).await;
+    let board = create(&app, &format!("{project}/boards"), &admin, json!({ "name": "Sprint" })).await;
+    let board = format!("/api/v1/boards/{board}");
+    let item = json!({ "kind": "task", "title": "One", "lane": "ready" });
+    for _ in 0..2 {
+        assert_eq!(status(&app, Method::POST, &format!("{board}/items"), &bob, item.clone()).await, 201);
+    }
+    let files = format!("{board}/items/1/attachments");
+    let file = |name: &str, content: &[u8]| json!({ "name": name, "content": STANDARD.encode(content) });
+    let long = "Zeile\n".repeat(2_000) + "Ende";
+    let notes = create(&app, &files, &bob, file("notes.md", long.as_bytes())).await;
+    // More than Oracle takes without a stream, and no text.
+    let bytes: Vec<u8> = (0..3_000_000_u32).map(|n| (n % 251) as u8).collect();
+    let image = create(&app, &files, &bob, file("image.bin", &bytes)).await;
+    assert_eq!(status(&app, Method::POST, &files, &bob, file("notes.md", b"x")).await, 409);
+    for wrong in
+        [file("a/b", b"x"), file(" ", b"x"), file("empty", b""), json!({ "name": "a", "content": "?" })]
+    {
+        assert_eq!(status(&app, Method::POST, &files, &bob, wrong).await, 422);
+    }
+    let missing = format!("{board}/items/9/attachments");
+    assert_eq!(status(&app, Method::POST, &missing, &bob, file("a", b"x")).await, 404);
+
+    let list = read(&app, &files, &bob).await.body;
+    assert_eq!((&list[0]["name"], &list[0]["bytes"]), (&json!("notes.md"), &json!(long.len())));
+    assert_eq!((&list[1]["name"], &list[1]["author"]), (&json!("image.bin"), &json!("bob")));
+    let seen = read(&app, &board, &bob).await.body;
+    assert_eq!(seen["items"][0]["attachments"], json!(2));
+    let whole = read(&app, &format!("{files}/{image}"), &bob).await.body;
+    assert_eq!(STANDARD.decode(whole["content"].as_str().unwrap()).unwrap(), bytes);
+
+    let text = format!("{files}/{notes}/text");
+    let part = read(&app, &text, &bob).await.body;
+    assert_eq!((&part["total"], &part["next"]), (&json!(12_004), &json!(8_000)));
+    assert_eq!(read(&app, &format!("{text}?from=12000"), &bob).await.body["text"], json!("Ende"));
+    let found = read(&app, &format!("{text}?find=ende"), &bob).await.body;
+    assert_eq!(found["places"].as_array().unwrap().len(), 1);
+    assert_eq!(read(&app, &format!("{files}/{image}/text"), &bob).await.status, 422);
+
+    // Others learn nothing, and a file is only found at its own item.
+    for path in [&files, &text, &format!("{files}/{notes}")] {
+        assert_eq!(read(&app, path, &eve).await.status, 404);
+    }
+    assert_eq!(read(&app, &format!("{board}/items/2/attachments/{notes}"), &bob).await.status, 404);
+    assert_eq!(status(&app, Method::DELETE, &format!("{files}/{notes}"), &eve, Value::Null).await, 404);
+    assert_eq!(status(&app, Method::DELETE, &format!("{files}/{image}"), &bob, Value::Null).await, 204);
+
+    app.store.delete_user(bob_id).await.unwrap();
+    assert_eq!(read(&app, &files, &admin).await.body[0]["author"], Value::Null);
+    assert_eq!(status(&app, Method::DELETE, &format!("{board}/items/1"), &admin, Value::Null).await, 204);
+    assert_eq!(read(&app, &format!("{files}/{notes}"), &admin).await.status, 404);
 }
 
 #[tokio::test]

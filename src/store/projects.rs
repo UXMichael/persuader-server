@@ -41,6 +41,17 @@ pub enum Kind {
     Task,
 }
 
+/// How much a work item matters, after MoSCoW.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    Must,
+    Should,
+    Could,
+    /// Not this time.
+    Wont,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Team {
     pub id: Uuid,
@@ -114,10 +125,14 @@ pub struct WorkItem {
     pub lane: Lane,
     pub assignee_id: Option<Uuid>,
     pub assignee: Option<String>,
+    /// The agent that works on it, such as Claude; then it has no assignee.
+    pub agent: Option<String>,
+    pub priority: Option<Priority>,
     pub milestone_id: Option<Uuid>,
     /// None when the account was deleted.
     pub author: Option<String>,
     pub comments: i64,
+    pub attachments: i64,
     pub version: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -144,10 +159,27 @@ pub struct ItemDraft {
     /// Without it the item keeps the one it has, as clients before version 0.21 expect.
     #[serde(default, deserialize_with = "given")]
     pub milestone_id: Option<Option<Uuid>>,
+    /// Without these two it keeps them, as clients before version 0.23 expect.
+    #[serde(default, deserialize_with = "given")]
+    pub agent: Option<Option<String>>,
+    #[serde(default, deserialize_with = "given")]
+    pub priority: Option<Option<Priority>>,
+}
+
+/// An item with the board it is on.
+#[derive(Debug, Clone, Serialize)]
+pub struct PlacedItem {
+    #[serde(skip)]
+    pub project_id: Uuid,
+    pub board: Named,
+    #[serde(flatten)]
+    pub item: WorkItem,
 }
 
 /// Tells null from a key that is not there.
-pub fn given<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<Option<Uuid>>, D::Error> {
+pub fn given<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<Option<T>>, D::Error> {
     Option::deserialize(value).map(Some)
 }
 
@@ -159,6 +191,7 @@ word!(Lane {
     Review => "review",
     Done => "done",
 });
+word!(Priority { Must => "must", Should => "should", Could => "could", Wont => "wont" });
 word!(Kind { Epic => "epic", UserStory => "user_story", Bug => "bug", Task => "task" });
 
 impl Team {
@@ -231,9 +264,15 @@ impl WorkItem {
             lane: Lane::read(row, "lane")?,
             assignee_id: row.get("assignee_id")?,
             assignee: row.get("assignee")?,
+            agent: row.get("agent")?,
+            priority: match row.get::<Option<String>>("priority")? {
+                Some(_) => Some(Priority::read(row, "priority")?),
+                None => None,
+            },
             milestone_id: row.get("milestone_id")?,
             author: row.get("author")?,
             comments: row.get("comments")?,
+            attachments: row.get("attachments")?,
             version: row.get("version")?,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
@@ -252,6 +291,17 @@ impl Comment {
         })
     }
 }
+
+const ITEMS: &str =
+    "SELECT i.item_number, i.kind, i.title, i.description, i.lane, i.assignee_id, a.name AS assignee,
+         i.agent, i.priority, m.id AS milestone_id, w.name AS author, i.version, i.created_at, i.updated_at,
+         b.id AS board_id, b.name AS board_name, b.project_id,
+         (SELECT count(*) FROM work_item_comments c
+          WHERE c.board_id = i.board_id AND c.item_number = i.item_number) AS comments,
+         (SELECT count(*) FROM work_item_attachments f
+          WHERE f.board_id = i.board_id AND f.item_number = i.item_number) AS attachments
+     FROM work_items i JOIN boards b ON b.id = i.board_id LEFT JOIN users a ON a.id = i.assignee_id
+         LEFT JOIN users w ON w.id = i.author_id LEFT JOIN milestones m ON m.id = i.milestone_id";
 
 impl Store {
     // Teams
@@ -494,15 +544,23 @@ impl Store {
 
     /// In the order of the lanes they are in.
     pub async fn items(&self, board: Uuid) -> Result<Vec<WorkItem>> {
-        const SQL: &str =
-            "SELECT i.item_number, i.kind, i.title, i.description, i.lane, i.assignee_id, a.name AS assignee,
-                 m.id AS milestone_id, w.name AS author, i.version, i.created_at, i.updated_at,
-                 (SELECT count(*) FROM work_item_comments c
-                  WHERE c.board_id = i.board_id AND c.item_number = i.item_number) AS comments
-             FROM work_items i LEFT JOIN users a ON a.id = i.assignee_id LEFT JOIN users w ON w.id = i.author_id
-                 LEFT JOIN milestones m ON m.id = i.milestone_id
-             WHERE i.board_id = $1 ORDER BY i.position, i.item_number";
-        all(self.db.query(SQL, values![board]).await?, WorkItem::read)
+        let sql = format!("{ITEMS} WHERE i.board_id = $1 ORDER BY i.position, i.item_number");
+        all(self.db.query(&sql, values![board]).await?, WorkItem::read)
+    }
+
+    /// The items on all boards that an agent works on and that are not done.
+    pub async fn items_of_agent(&self, agent: &str) -> Result<Vec<PlacedItem>> {
+        let sql = format!(
+            "{ITEMS} WHERE lower(i.agent) = lower($1) AND i.lane <> 'done'
+             ORDER BY lower(b.name), b.id, i.position, i.item_number"
+        );
+        all(self.db.query(&sql, values![agent]).await?, |row| {
+            Ok(PlacedItem {
+                project_id: row.get("project_id")?,
+                board: Named { id: row.get("board_id")?, name: row.get("board_name")? },
+                item: WorkItem::read(row)?,
+            })
+        })
     }
 
     /// Puts a new item at the end of a lane and returns its number.
@@ -521,14 +579,15 @@ impl Store {
         let row = transaction.query_one("SELECT last_item FROM boards WHERE id = $1", values![board]).await?;
         let number: i64 = row.ok_or(ApiError::NotFound)?.get("last_item")?;
         let position = end_of(&mut transaction, board, lane).await?;
-        let ItemDraft { kind, title, description, assignee_id, milestone_id } = draft;
-        let milestone_id = milestone_id.flatten();
+        let ItemDraft { kind, title, description, assignee_id, milestone_id, agent, priority } = draft;
+        let (milestone_id, priority) = (milestone_id.flatten(), priority.flatten().map(Priority::word));
+        let agent = agent.clone().flatten();
         transaction
             .execute(
                 "INSERT INTO work_items
                      (board_id, item_number, kind, title, description, lane, position, assignee_id, author_id,
-                      milestone_id)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                      milestone_id, agent, priority)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
                 values![
                     board,
                     number,
@@ -539,7 +598,9 @@ impl Store {
                     position,
                     assignee_id,
                     author,
-                    milestone_id
+                    milestone_id,
+                    agent,
+                    priority
                 ],
             )
             .await?;
@@ -555,11 +616,23 @@ impl Store {
         draft: &ItemDraft,
     ) -> ApiResult<()> {
         const SQL: &str = "UPDATE work_items SET kind = $4, title = $5, description = $6, assignee_id = $7,
-                               milestone_id = $8, version = version + 1, updated_at = {now}
+                               milestone_id = $8, agent = $9, priority = $10, version = version + 1, updated_at = {now}
                            WHERE board_id = $1 AND item_number = $2 AND version = $3";
-        let ItemDraft { kind, title, description, assignee_id, milestone_id } = draft;
-        let milestone_id = milestone_id.flatten();
-        let values = values![board, number, version, kind, title, description, assignee_id, milestone_id];
+        let ItemDraft { kind, title, description, assignee_id, milestone_id, agent, priority } = draft;
+        let (milestone_id, priority) = (milestone_id.flatten(), priority.flatten().map(Priority::word));
+        let agent = agent.clone().flatten();
+        let values = values![
+            board,
+            number,
+            version,
+            kind,
+            title,
+            description,
+            assignee_id,
+            milestone_id,
+            agent,
+            priority
+        ];
         let mut transaction = self.db.begin().await?;
         touch(&mut transaction, board).await?;
         current(transaction.execute(SQL, values).await?)?;
@@ -640,7 +713,7 @@ impl Store {
 
 /// Counts a change of a board. Always first in a transaction: whoever waits for the board then holds nothing that
 /// others need.
-async fn touch(transaction: &mut Transaction, board: Uuid) -> db::Result<()> {
+pub(super) async fn touch(transaction: &mut Transaction, board: Uuid) -> db::Result<()> {
     const SQL: &str = "UPDATE boards SET revision = revision + 1 WHERE id = $1";
     transaction.execute(SQL, values![board]).await.map(drop)
 }
@@ -651,6 +724,7 @@ pub(super) async fn forget_user(transaction: &mut Transaction, user: Uuid) -> db
         "UPDATE work_items SET assignee_id = NULL WHERE assignee_id = $1",
         "UPDATE work_items SET author_id = NULL WHERE author_id = $1",
         "UPDATE work_item_comments SET author_id = NULL WHERE author_id = $1",
+        "UPDATE work_item_attachments SET author_id = NULL WHERE author_id = $1",
         "UPDATE unit_documents SET author_id = NULL WHERE author_id = $1",
         "UPDATE unit_documents SET approver_id = NULL WHERE approver_id = $1",
         "UPDATE unit_decisions SET user_id = NULL WHERE user_id = $1",
