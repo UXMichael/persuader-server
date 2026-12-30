@@ -1,6 +1,6 @@
 [package]
 name = "persuader-server-desktop"
-version = "0.23.0"
+version = "0.24.0"
 edition = "2024"
 description = "Desktop app to manage a persuader-server"
 license = "Apache-2.0"
@@ -12,9 +12,11 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
 persuader-client = { path = "../crates/persuader-client" }
 persuader-config = { path = "../core/crates/persuader-config" }
 serde_json = { version = "1", features = ["preserve_order"] }
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tokio = { version = "1", features = ["macros", "sync"] }
