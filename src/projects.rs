@@ -13,14 +13,14 @@ use crate::{
     pm2::{Phase, Status, UnitKind, UnitRole},
     profiles::check_names,
     store::{
-        Board, Comment, ItemDraft, Lane, Member, Milestone, Named, ORGANISATION, Person, Project, Role,
-        RoleHolder, Team, TeamRole, Unit, WorkItem, given,
+        Board, Comment, ItemDraft, Lane, Member, Milestone, Named, ORGANISATION, Person, PlacedItem, Project,
+        Role, RoleHolder, Team, TeamRole, Unit, WorkItem, given,
     },
     units::{Parent, check_move, check_parent, first_status, parent_of},
 };
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     routing::{get, post, put},
 };
@@ -30,6 +30,7 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 const MAX_TITLE: usize = 200;
+const MAX_AGENT: usize = 40;
 /// As in the crate persuader-boards.
 const MAX_TEXT: usize = 20_000;
 
@@ -43,6 +44,7 @@ pub fn router() -> Router<App> {
         .route("/api/v1/projects/{id}", get(project).put(update_project).delete(delete_project))
         .route("/api/v1/projects/{id}/boards", post(create_board))
         .route("/api/v1/boards/{id}", get(board).put(update_board).delete(delete_board))
+        .route("/api/v1/work", get(work_of_agent))
         .route("/api/v1/boards/{id}/items", post(create_item))
         .route("/api/v1/boards/{id}/items/{number}", put(update_item).delete(delete_item))
         .route("/api/v1/boards/{id}/items/{number}/move", post(move_item))
@@ -538,7 +540,7 @@ async fn delete_project(State(app): State<App>, _: Admin, Path(id): Path<Uuid>) 
 
 // Boards
 
-async fn open_board(app: &App, caller: &Caller, id: Uuid) -> ApiResult<(Board, OpenProject)> {
+pub async fn open_board(app: &App, caller: &Caller, id: Uuid) -> ApiResult<(Board, OpenProject)> {
     let board = app.store.board(id).await?.ok_or(ApiError::NotFound)?;
     let project = open_project(app, caller, board.project_id).await?;
     Ok((board, project))
@@ -550,7 +552,7 @@ pub async fn board_revision(app: &App, caller: &Caller, id: Uuid) -> ApiResult<i
 }
 
 /// A board whose work items the caller may change.
-async fn work_board(app: &App, caller: &Caller, id: Uuid) -> ApiResult<(Board, OpenProject)> {
+pub async fn work_board(app: &App, caller: &Caller, id: Uuid) -> ApiResult<(Board, OpenProject)> {
     let (board, open) = open_board(app, caller, id).await?;
     allowed(open.work)?;
     Ok((board, open))
@@ -566,6 +568,8 @@ struct BoardView {
     /// Those with a role of PM² in the project, who can get work, too.
     roles: Vec<RoleHolder>,
     items: Vec<WorkItem>,
+    /// Programs that work items can go to instead of a person: Claude, and those that have some already.
+    agents: Vec<String>,
     /// Those of the project.
     milestones: Vec<Milestone>,
     manage: bool,
@@ -582,6 +586,13 @@ async fn holders(app: &App, project: Uuid) -> ApiResult<Vec<RoleHolder>> {
 async fn board_view(app: &App, board: Board, open: OpenProject) -> ApiResult<Json<BoardView>> {
     let mut members = members_by_team(app).await?;
     let teams = app.store.teams().await?.into_iter().filter(|team| open.teams.contains(&team.id));
+    let items = app.store.items(board.id).await?;
+    let mut agents = vec!["Claude".to_owned()];
+    for agent in items.iter().filter_map(|item| item.agent.as_ref()) {
+        if !agents.iter().any(|known| known.eq_ignore_ascii_case(agent)) {
+            agents.push(agent.clone());
+        }
+    }
     Ok(Json(BoardView {
         teams: teams
             .map(|Team { id, name, .. }| ProjectTeam {
@@ -590,7 +601,8 @@ async fn board_view(app: &App, board: Board, open: OpenProject) -> ApiResult<Jso
                 members: members.remove(&id).unwrap_or_default(),
             })
             .collect(),
-        items: app.store.items(board.id).await?,
+        items,
+        agents,
         milestones: app.store.milestones(Some(open.project.id)).await?,
         roles: holders(app, open.project.id).await?,
         project: Named { id: open.project.id, name: open.project.name },
@@ -671,6 +683,38 @@ async fn delete_board(
 
 // Work items
 
+#[derive(Deserialize)]
+struct Of {
+    agent: String,
+}
+
+#[derive(Serialize)]
+struct AgentItem {
+    project: Named,
+    #[serde(flatten)]
+    placed: PlacedItem,
+}
+
+/// What an agent is to do on all boards that the caller sees; what is done is left out.
+async fn work_of_agent(
+    State(app): State<App>,
+    Active(caller): Active,
+    Query(of): Query<Of>,
+) -> ApiResult<Json<Vec<AgentItem>>> {
+    let rights = Rights::of(&app, &caller).await?;
+    let projects = app.store.projects().await?.into_iter();
+    let open: HashMap<_, _> = projects
+        .filter_map(|project| OpenProject::new(&rights, project))
+        .map(|open| (open.project.id, open.project.name))
+        .collect();
+    let items = app.store.items_of_agent(of.agent.trim()).await?.into_iter();
+    let items = items.filter_map(|placed| {
+        let name = open.get(&placed.project_id)?.clone();
+        Some(AgentItem { project: Named { id: placed.project_id, name }, placed })
+    });
+    Ok(Json(items.collect()))
+}
+
 /// Trims and checks a draft. `before` is the item until now: whoever has it may have left the team since.
 async fn check_item(
     app: &App,
@@ -710,8 +754,29 @@ async fn check_item(
             message: "The project has no such milestone.".into(),
         });
     }
+    let agent = match draft.assignee_id {
+        // Somebody or an agent works on it, not both.
+        Some(_) => None,
+        None => draft.agent.unwrap_or_else(|| before.and_then(|item| item.agent.clone())),
+    };
+    let agent = agent.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty());
+    if agent.as_ref().is_some_and(|name| name.chars().count() > MAX_AGENT || name.contains(char::is_control))
+    {
+        issues.push(Issue {
+            path: "agent".into(),
+            message: format!("Must have at most {MAX_AGENT} characters."),
+        });
+    }
+    let priority = draft.priority.unwrap_or(before.and_then(|item| item.priority));
     invalid(issues)?;
-    Ok(ItemDraft { title, description, milestone_id: Some(milestone_id), ..draft })
+    Ok(ItemDraft {
+        title,
+        description,
+        milestone_id: Some(milestone_id),
+        agent: Some(agent),
+        priority: Some(priority),
+        ..draft
+    })
 }
 
 pub fn check_text(path: &str, text: &str) -> Option<Issue> {
@@ -752,6 +817,8 @@ fn item_input(item: &WorkItem) -> Value {
         "lane": item.lane,
         "assignee_id": item.assignee_id,
         "milestone_id": item.milestone_id,
+        "agent": item.agent,
+        "priority": item.priority,
     })
 }
 
@@ -765,6 +832,8 @@ fn draft_input(draft: &ItemDraft, number: Option<i64>, lane: Lane) -> Value {
         "lane": lane,
         "assignee_id": draft.assignee_id,
         "milestone_id": draft.milestone_id.flatten(),
+        "agent": draft.agent.clone().flatten(),
+        "priority": draft.priority.flatten(),
     })
 }
 

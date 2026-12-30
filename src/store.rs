@@ -1,6 +1,7 @@
 //! Everything the server keeps in the database. All SQL is here and in `store/`, written for every database that
 //! `db` knows.
 
+mod attachments;
 mod extensions;
 mod knowledge;
 mod milestones;
@@ -10,6 +11,7 @@ mod settings;
 mod units;
 mod workflows;
 
+pub use attachments::*;
 pub use extensions::*;
 pub use knowledge::*;
 pub use milestones::*;

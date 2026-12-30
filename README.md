@@ -185,8 +185,8 @@ once on every server, without a restart. Extensions, in contrast, are for the to
 | `save-profile` | a profile is created or edited | `profile` with `name`, `description` and `config` |
 
 `settings` is the JSON object from the page, `user` has `name` and `admin`, and `lanes` counts the work items in each
-lane before the change. An `item` has `number` (`null` for a new one), `kind`, `title`, `description`, `lane` and
-`assignee_id`.
+lane before the change. An `item` has `number` (`null` for a new one), `kind`, `title`, `description`, `lane`,
+`assignee_id`, `agent` and `priority`.
 
 - A plugin has **no access to files, the network, programs, environment variables or the database**. It sees what it is
   asked about and can do nothing but refuse.
@@ -284,11 +284,22 @@ A project also has **milestones**: a name, what is reached with it, and the day 
 of any board can lead to one, and the page of the project shows how much of that work is done. Everybody who works in the
 project may change them. A milestone counts as reached when somebody says so, not when its work is done.
 
+Each work item can have a **priority** by MoSCoW (must, should, could, won't) and up to 20 **attachments** of up to
+10 MB each. They are in the database, so every server has them and backups contain them. A work item goes either to a
+person or to an **agent**, which is a name and no account: "Claude" is always offered. Programs find what they have to do
+with `GET /api/v1/work?agent=Claude`, for example Claude Desktop through persuader-workbench. They work with the sign-in
+of a user and may do what that user may do.
+
 | Request | |
 |---|---|
 | `GET /api/v1/projects/<id>` | also has its `milestones` with the numbers of `open` and `done` work items |
 | `POST /api/v1/projects/<id>/milestones`, `PUT`, `DELETE /api/v1/milestones/<id>` | with `name`, `description`, `due` (a day such as `2027-03-31`), `reached`; `PUT` with the `version` that was changed |
 | `POST /api/v1/boards/<id>/items`, `PUT .../items/<number>` | with `milestone_id`; `PUT` without this key changes nothing about it |
+| the same | with `priority` (`must`, `should`, `could`, `wont` or `null`) and `agent` (a name or `null`); `PUT` without these keys keeps them, but an item with an `assignee_id` has no `agent` |
+| `GET /api/v1/work?agent=<name>` | the open work items of an agent on all boards that the user sees |
+| `GET`, `POST /api/v1/boards/<id>/items/<number>/attachments` | lists files, adds one with `name` and `content` (Base64) |
+| `GET`, `DELETE .../attachments/<file>` | the file as JSON with `name` and `content` (Base64) |
+| `GET .../attachments/<file>/text` | the text of a text file or PDF in pieces, `from` and `length` in characters, or the places with the words in `find`; for agents, whose context a long file would fill |
 
 ## Workflows of agents
 

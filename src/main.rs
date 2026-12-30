@@ -4,6 +4,7 @@
 //! and sign-ins under way, so any number of servers with the same database can run behind a load balancer.
 
 mod api;
+mod attachments;
 mod auth;
 mod backup;
 mod config;
@@ -209,6 +210,7 @@ fn router(app: App) -> Router {
     let header = |name, value| SetResponseHeaderLayer::overriding(name, HeaderValue::from_static(value));
     let dynamic = api::router()
         .merge(projects::router())
+        .merge(attachments::router())
         .merge(milestones::router())
         .merge(units::router())
         .merge(workflows::router())

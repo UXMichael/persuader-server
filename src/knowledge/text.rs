@@ -15,22 +15,35 @@ pub struct Passage {
     pub text: String,
 }
 
-/// The passages of a document. Takes a while for a long PDF.
-pub fn passages(name: &str, content: &[u8]) -> ApiResult<Vec<Passage>> {
-    let refuse = |message: &str| ApiError::invalid("content", message);
-    let passages = if content.starts_with(b"%PDF-") {
+fn is_pdf(content: &[u8]) -> bool {
+    content.starts_with(b"%PDF-")
+}
+
+fn refuse(message: &str) -> ApiError {
+    ApiError::invalid("content", message)
+}
+
+/// The text of a document. Takes a while for a long PDF.
+pub fn plain(content: &[u8]) -> ApiResult<String> {
+    if is_pdf(content) {
         // pdf-extract panics on some damaged files.
         let text = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(content));
         let Ok(Ok(text)) = text else { return Err(refuse("This PDF cannot be read.")) };
         // Not every database stores a NUL.
-        let mut passages = divide(&text.replace('\0', ""), name);
-        passages.iter_mut().for_each(|passage| passage.line = 0);
-        passages
+        Ok(text.replace('\0', ""))
     } else {
         let text = std::str::from_utf8(content).ok().filter(|text| !text.contains('\0'));
         let Some(text) = text else { return Err(refuse("Only PDF and text files in UTF-8 can be read.")) };
-        divide(text.trim_start_matches('\u{feff}'), name)
-    };
+        Ok(text.trim_start_matches('\u{feff}').to_owned())
+    }
+}
+
+/// The passages of a document.
+pub fn passages(name: &str, content: &[u8]) -> ApiResult<Vec<Passage>> {
+    let mut passages = divide(&plain(content)?, name);
+    if is_pdf(content) {
+        passages.iter_mut().for_each(|passage| passage.line = 0);
+    }
     match passages.len() {
         0 => Err(refuse("There is no text in this document.")),
         1..=MAX_PASSAGES => Ok(passages),

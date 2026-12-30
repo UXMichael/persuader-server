@@ -30,6 +30,11 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 10, name: "settings", sql: include_str!("../../migrations/0010_settings.sql") },
     Migration { version: 11, name: "workflows", sql: include_str!("../../migrations/0011_workflows.sql") },
     Migration { version: 12, name: "milestones", sql: include_str!("../../migrations/0012_milestones.sql") },
+    Migration {
+        version: 13,
+        name: "priorities and attachments",
+        sql: include_str!("../../migrations/0013_priorities_attachments.sql"),
+    },
 ];
 
 /// The version of the tables that this program works with.
