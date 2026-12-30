@@ -347,6 +347,11 @@ export const listServers = () => invoke<[url: string, signedIn: boolean][]>("ser
 export const connectServer = (url: string) => invoke<string>("connect", { url });
 export const cancelConnect = () => invoke<void>("cancel_connect");
 export const forgetServer = (url: string) => invoke<void>("forget_server", { url });
+/** Lets the user save a file, `content` as Base64. In a browser the pages download it themselves. */
+export const saveFile = isDesktop
+  ? (name: string, content: string) => invoke<void>("save_file", { name, content })
+  : undefined;
+
 /** A link of a document; only `https:` and `http:`. */
 export const openLink = (url: string) =>
   isDesktop ? void invoke("open_link", { url }) : void window.open(url, "_blank", "noopener,noreferrer");

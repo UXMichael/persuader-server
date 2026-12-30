@@ -12,6 +12,7 @@ import {
   openLink,
   live,
   projectsApi,
+  saveFile,
   signOut,
   type Info,
   type Me,
@@ -157,7 +158,7 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
 
   const projectArea = areaOf(address.pathname);
   const projects = useMemo<ProjectsContext>(
-    () => ({ api: projectsApi, live, me, language: language, navigate, openLink, projectExtra }),
+    () => ({ api: projectsApi, live, me, language: language, navigate, openLink, saveFile, projectExtra }),
     [me, language],
   );
 

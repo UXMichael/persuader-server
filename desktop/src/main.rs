@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use anyhow::{Context, Result};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use persuader_client::{Answer, LiveConnections, Server, Servers, login, server_url};
 use serde_json::Value;
 use std::{
@@ -12,6 +13,7 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 use tauri::{State, Url, ipc::Channel};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Notify;
 
@@ -112,6 +114,19 @@ async fn request(url: Url, method: String, path: String, body: Option<Value>) ->
     persuader_client::request(&known(&url)?, &method, &path, body.as_ref()).await.map_err(text)
 }
 
+/// Lets the user choose where a file from the server goes. `content` is Base64; nothing opens the file.
+#[tauri::command(async)]
+fn save_file(handle: tauri::AppHandle, name: String, content: String) -> Answered<()> {
+    let content = STANDARD.decode(content).map_err(|error| error.to_string())?;
+    let Some(place) = handle.dialog().file().set_file_name(name).blocking_save_file() else {
+        return Ok(());
+    };
+    let place = place.into_path().map_err(|error| error.to_string())?;
+    std::fs::write(&place, content)
+        .with_context(|| format!("could not write {}", place.display()))
+        .map_err(text)
+}
+
 /// Keeps a connection on which a known server tells what has changed, until it ends or `close_live`. The window
 /// gives it a new name.
 #[tauri::command]
@@ -155,6 +170,7 @@ fn is_app_url(url: &Url) -> bool {
 
 fn main() {
     let result = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(stay_in_app())
         .manage(App::default())
@@ -168,6 +184,7 @@ fn main() {
             open_link,
             open_page,
             request,
+            save_file,
             send_live,
             servers
         ])
