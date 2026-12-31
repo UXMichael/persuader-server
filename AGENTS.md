@@ -42,11 +42,19 @@ src/                  the server (axum)
   system.rs, web.rs   page "System" with the servers that run; the web interface from a folder or in the program
   store.rs, store/    all SQL, written once for all databases
   tests.rs            whole requests, each test with a database of its own
+crates/persuader-agent/
+                      runs `persuader --acp`, client side of ACP; `fake.rs` stands in for it in tests (feature `fake`)
 crates/persuader-client/
                       for every persuader tool: sign-in through the browser, `servers.json` with the servers, their tokens
                       in the keychain, device keys, requests
 crates/persuader-package/
                       files of an extension on the way between server and tools; both check the paths with it
+crates/persuader-runs/
+                      runs workflows, for the workbench and other programs; the server itself runs nothing: engine.rs along the
+                      lines with adk-graph, steps.rs a `persuader --acp` per step, tools.rs the boards of the project for an
+                      agent, pictures.rs attachments it can look at, places.rs and worktrees.rs Git worktrees, run.rs a run and
+                      its file, store.rs all runs on a computer, source.rs requests to the server. What a program has of its
+                      own comes through `Surroundings`
 crates/persuader-workflows/
                       the format of agents, workflows and runs with its checks: `faults` (cannot be saved) and `gaps` (cannot
                       run yet); the workbench runs workflows with it
@@ -111,6 +119,14 @@ cd web && pnpm typecheck && pnpm test && pnpm build
 - The workbench pins `crates/persuader-workflows` at a commit, and old workflows stay saved: new parts of the format get a
   default, and what older tools would misread counts up `FORMAT`. `packages/projects/src/workflows.ts` of
   persuader-workbench has the same checks for the drawing.
+- `crates/persuader-runs` starts MCP servers only as the user has allowed their exact definition (`check_allowed`), and
+  answers no question of an agent. Agents reach the project only through `tools.rs`: an MCP server on 127.0.0.1 for one
+  step, with a token of its own. The token of the server never goes there. There is no tool to delete, and "Done" and
+  "reached" stay with the user. Removing a worktree never loses uncommitted work without the token of the state the user
+  has seen.
+- What a run has done is kept in the format of `persuader-workflows`, never in that of adk-graph, which stays pinned.
+- The workbench pins all crates of this repository at one commit.
+- Attachments can be long: agents get them in pieces, pictures made smaller. Never put the whole of one into a prompt.
 - Definitions of agents and workflows hold no secrets, only names of environment variables. A tool asks its user before it
   runs the MCP servers they name.
 - `work_items.agent` is a name such as "Claude", never an account, and gives no rights. A work item has an assignee or an
