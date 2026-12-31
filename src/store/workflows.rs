@@ -1,9 +1,10 @@
 //! Agents, workflows with all their versions, and runs.
 
-use super::{Store, all, current, found, name_taken};
+use super::{Scope, Store, Wanted, all, current, found, name_taken};
 use crate::{
     db::{self, Row, Transaction},
     error::{ApiError, ApiResult},
+    secret::hash,
     values,
 };
 use anyhow::Result;
@@ -62,6 +63,20 @@ pub struct Run {
     pub task: String,
     pub started_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// None when a tool of the user has it.
+    pub runner: Option<RunnerState>,
+}
+
+/// A run that belongs to a runner.
+#[derive(Debug, Clone, Serialize)]
+pub struct RunnerState {
+    /// The one that has it, or had it last.
+    pub name: Option<String>,
+    /// Whether one has it now; a run that is `running` without one waits for it.
+    pub claimed: bool,
+    pub wanted: Wanted,
+    /// Why it does not go on: `lost` when it has lost too many runners, or what the last one said.
+    pub problem: String,
 }
 
 /// A run as a tool sends it.
@@ -84,7 +99,7 @@ fn parsed<T: DeserializeOwned>(row: &Row, column: &str) -> db::Result<T> {
     serde_json::from_value(value).map_err(|error| db::Error::new(format!("{column}: {error}")))
 }
 
-fn run_state(row: &Row) -> db::Result<RunState> {
+pub(super) fn run_state(row: &Row) -> db::Result<RunState> {
     let word: String = row.get("state")?;
     serde_json::from_value(Value::String(word)).map_err(|error| db::Error::new(format!("state: {error}")))
 }
@@ -128,6 +143,21 @@ impl WorkflowVersion {
     }
 }
 
+impl RunnerState {
+    fn read(row: &Row) -> db::Result<Option<Self>> {
+        if row.get::<Option<Uuid>>("job_id")?.is_none() {
+            return Ok(None);
+        }
+        let until: Option<DateTime<Utc>> = row.get("leased_until")?;
+        Ok(Some(Self {
+            name: row.get("runner_name")?,
+            claimed: until.is_some_and(|until| until > Utc::now()),
+            wanted: Wanted::read(row, "wanted")?,
+            problem: row.get("problem")?,
+        }))
+    }
+}
+
 impl Run {
     fn read(row: &Row) -> db::Result<Self> {
         Ok(Self {
@@ -141,6 +171,7 @@ impl Run {
             task: row.get("task")?,
             started_at: row.get("started_at")?,
             updated_at: row.get("updated_at")?,
+            runner: RunnerState::read(row)?,
         })
     }
 }
@@ -154,8 +185,12 @@ const WORKFLOW: &str =
                         LEFT JOIN users u ON u.id = v.author_id";
 const RUN: &str =
     "SELECT r.id, r.workflow_id, r.workflow_version, r.user_id, u.name AS user_name, r.revision,
-                       r.state, r.task, r.started_at, r.updated_at
-                   FROM workflow_runs r LEFT JOIN users u ON u.id = r.user_id";
+                       r.state, r.task, r.started_at, r.updated_at, j.run_id AS job_id, j.wanted, j.leased_until, j.problem,
+                       n.name AS runner_name
+                   FROM workflow_runs r
+                   LEFT JOIN users u ON u.id = r.user_id
+                   LEFT JOIN workflow_jobs j ON j.run_id = r.id
+                   LEFT JOIN runners n ON n.id = j.runner_id";
 
 impl Store {
     pub async fn workflow_agents(&self, project: Uuid) -> Result<Vec<WorkflowAgent>> {
@@ -322,6 +357,33 @@ impl Store {
         Ok(())
     }
 
+    /// The same from the runner that has it. The end of the run is the end of its token.
+    pub async fn save_job(&self, scope: Scope, token: &str, draft: &RunDraft) -> ApiResult<()> {
+        const UPDATE: &str =
+            "UPDATE workflow_runs SET revision = $3, state = $4, records = $5, updated_at = {now}
+                              WHERE id = $1 AND workflow_id = $2 AND revision < $3 AND EXISTS
+                                  (SELECT j.run_id FROM workflow_jobs j
+                                   WHERE j.run_id = workflow_runs.id AND j.token_hash = $6)";
+        const END: &str = "UPDATE workflow_jobs SET token_hash = NULL, leased_until = NULL WHERE run_id = $1";
+        const FORGET: &str = "DELETE FROM workflow_questions WHERE run_id = $1";
+        let run = scope.run;
+        let state = serde_json::to_value(draft.state)?;
+        let state = state.as_str().unwrap_or_default();
+        let records = serde_json::to_value(&draft.records)?;
+        let values = values![run, draft.workflow_id, draft.revision, state, records, hash(token)];
+        let mut transaction = self.db.begin().await?;
+        // Something older, or the run was lost at this moment. The next request tells the runner.
+        if transaction.execute(UPDATE, values).await? == 0 {
+            return Ok(());
+        }
+        if draft.state.is_over() {
+            transaction.execute(END, values![run]).await?;
+            transaction.execute(FORGET, values![run]).await?;
+        }
+        self.commit(transaction).await?;
+        Ok(())
+    }
+
     pub async fn delete_run(&self, id: Uuid) -> ApiResult<()> {
         found(self.db.execute("DELETE FROM workflow_runs WHERE id = $1", values![id]).await?)?;
         self.tell().await;
@@ -345,6 +407,9 @@ async fn add_version(
 
 pub(super) async fn forget_user(transaction: &mut Transaction, user: Uuid) -> db::Result<()> {
     for statement in [
+        // Nobody could answer their questions.
+        "UPDATE workflow_runs SET state = 'cancelled', revision = revision + 1
+         WHERE user_id = $1 AND state NOT IN ('done', 'cancelled') AND id IN (SELECT run_id FROM workflow_jobs)",
         "UPDATE workflow_versions SET author_id = NULL WHERE author_id = $1",
         "UPDATE workflow_runs SET user_id = NULL WHERE user_id = $1",
     ] {

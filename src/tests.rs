@@ -2309,3 +2309,347 @@ async fn a_run_is_written_only_by_who_started_it() {
     assert_eq!(status(&app, Method::DELETE, &path, &admin, Value::Null).await, 204);
     assert_eq!(status(&app, Method::DELETE, &project, &admin, Value::Null).await, 204);
 }
+
+// Runners
+
+/// A runner released for the project; returns its key as a credential.
+async fn runner(app: &App, admin: &str, name: &str, project: &str) -> (String, String) {
+    let project = project.rsplit('/').next().unwrap();
+    let new = json!({ "name": name, "projects": [project] });
+    let made = send(app, Method::POST, "/api/v1/runners", admin, new).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    let text = |key: &str| made.body[key].as_str().unwrap().to_owned();
+    (text("id"), format!("Bearer {}", text("key")))
+}
+
+async fn claim(app: &App, key: &str) -> Value {
+    let claimed = send(app, Method::POST, "/api/v1/runner/claim", key, json!({ "version": "1.0.0" })).await;
+    assert_eq!(claimed.status, StatusCode::OK, "{}", claimed.body);
+    claimed.body
+}
+
+fn token(claimed: &Value) -> String {
+    format!("Bearer {}", claimed["token"].as_str().unwrap())
+}
+
+/// As if the runner that has the run had vanished.
+async fn lose(app: &App, run: &str) {
+    let past = chrono::Utc::now() - chrono::Duration::minutes(2);
+    let run: Uuid = run.parse().unwrap();
+    let sql = "UPDATE workflow_jobs SET leased_until = $2 WHERE run_id = $1";
+    assert_eq!(app.store.db().execute(sql, values![run, past]).await.unwrap(), 1);
+}
+
+struct Queue {
+    app: App,
+    admin: String,
+    bob: String,
+    cid: String,
+    bob_id: Uuid,
+    project: String,
+    workflow: String,
+}
+
+/// Bob and Cid work in a project with a workflow.
+async fn queue() -> Queue {
+    let app = app(&ready().await, &[]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let (bob_id, bob) = user(&app, "bob", Role::User).await;
+    let (cid_id, cid) = user(&app, "cid", Role::User).await;
+    let project = team_project(&app, &admin, &[bob_id, cid_id]).await;
+    let agent =
+        create(&app, &format!("{project}/agents"), &bob, json!({ "name": "A", "definition": {} })).await;
+    let new = json!({ "name": "Build", "definition": chain(vec![agent_step("a", &agent)]) });
+    let workflow = create(&app, &format!("{project}/workflows"), &bob, new).await;
+    Queue { app, admin, bob, cid, bob_id, project, workflow }
+}
+
+impl Queue {
+    async fn start(&self) -> String {
+        let path = format!("/api/v1/workflows/{}/runs", self.workflow);
+        create(&self.app, &path, &self.bob, json!({ "version": 1, "task": " A shop " })).await
+    }
+
+    fn draft(&self, revision: i64, state: &str) -> Value {
+        json!({ "workflow_id": self.workflow, "workflow_version": 1, "revision": revision, "state": state,
+            "started_at": "2026-12-29T10:00:00Z", "records": [{ "step": "a", "round": 1, "name": "a",
+            "state": "done", "started_at": 1 }] })
+    }
+
+    async fn state(&self, run: &str) -> Value {
+        read(&self.app, &format!("/api/v1/runs/{run}"), &self.bob).await.body
+    }
+
+    async fn control(&self, run: &str, what: &str, who: &str) -> u16 {
+        status(&self.app, Method::POST, &format!("/api/v1/runs/{run}/{what}"), who, Value::Null).await
+    }
+}
+
+#[tokio::test]
+async fn a_runner_works_only_for_the_projects_it_is_released_for() {
+    let queue = queue().await;
+    let Queue { app, admin, bob, project, workflow, .. } = &queue;
+    let runs = format!("/api/v1/workflows/{workflow}/runs");
+    let start = json!({ "version": 1, "task": "" });
+    assert_eq!(status(app, Method::POST, &runs, bob, start.clone()).await, 400);
+
+    let new = json!({ "name": "R", "projects": [] });
+    assert_eq!(status(app, Method::POST, "/api/v1/runners", bob, new.clone()).await, 403);
+    assert_eq!(status(app, Method::GET, "/api/v1/runners", bob, Value::Null).await, 403);
+    let unknown = json!({ "name": "R", "projects": [Uuid::new_v4()] });
+    assert_eq!(status(app, Method::POST, "/api/v1/runners", admin, unknown).await, 422);
+
+    let (id, key) = runner(app, admin, "Office", project).await;
+    let (_, other) = runner(
+        app,
+        admin,
+        "Other",
+        &create(app, "/api/v1/projects", admin, json!({ "name": "X", "teams": [] })).await,
+    )
+    .await;
+    assert_eq!(status(app, Method::POST, "/api/v1/runners", admin, json!({ "name": "Office" })).await, 409);
+    // The key opens nothing else, and no other credential asks for work.
+    assert_eq!(status(app, Method::GET, "/api/v1/me", &key, Value::Null).await, 401);
+    assert_eq!(status(app, Method::POST, "/api/v1/runner/claim", bob, json!({ "version": "1" })).await, 401);
+    assert_eq!(claim(app, &key).await, Value::Null);
+    let seen = read(app, &format!("{project}/workflows"), bob).await.body;
+    assert_eq!(
+        (&seen["runners"][0]["name"], &seen["runners"][0]["online"]),
+        (&json!("Office"), &json!(true))
+    );
+
+    let outdated = json!({ "version": 7 });
+    assert_eq!(status(app, Method::POST, &runs, bob, outdated).await, 409);
+    let run = queue.start().await;
+    assert_eq!(claim(app, &other).await, Value::Null);
+    let claimed = claim(app, &key).await;
+    assert_eq!(
+        (&claimed["id"], &claimed["task"], &claimed["user"]),
+        (&json!(run), &json!("A shop"), &json!("bob"))
+    );
+    assert_eq!(claimed["plan"]["workflows"][0]["definition"]["steps"][0]["id"], "a");
+    assert_eq!(claimed["plan"]["agents"][0]["name"], "A");
+    // One runner at a time.
+    assert_eq!(claim(app, &key).await, Value::Null);
+
+    // The administrator takes it away, which ends its rights at once.
+    let renew = "/api/v1/runner/run/renew";
+    assert_eq!(status(app, Method::POST, renew, &token(&claimed), Value::Null).await, 200);
+    let path = format!("/api/v1/runners/{id}");
+    let project_id = project.rsplit('/').next().unwrap();
+    let blocked = |blocked: bool| json!({ "name": "Office", "blocked": blocked, "projects": [project_id] });
+    assert_eq!(status(app, Method::PUT, &path, admin, blocked(true)).await, 204);
+    assert_eq!(status(app, Method::POST, renew, &token(&claimed), Value::Null).await, 401);
+    assert_eq!(status(app, Method::POST, "/api/v1/runner/claim", &key, json!({ "version": "1" })).await, 401);
+    assert_eq!(status(app, Method::PUT, &path, admin, blocked(false)).await, 204);
+    let fresh = send(app, Method::POST, &format!("{path}/key"), admin, Value::Null).await.body;
+    assert_eq!(status(app, Method::POST, "/api/v1/runner/claim", &key, json!({ "version": "1" })).await, 401);
+    assert_eq!(claim(app, &format!("Bearer {}", fresh["key"].as_str().unwrap())).await, Value::Null);
+    assert_eq!(status(app, Method::DELETE, &path, admin, Value::Null).await, 204);
+    assert_eq!(queue.state(&run).await["runner"]["claimed"], false);
+}
+
+#[tokio::test]
+async fn the_token_of_a_run_opens_one_project_and_ends_with_the_run() {
+    let queue = queue().await;
+    let Queue { app, admin, bob, cid, project, .. } = &queue;
+    let team = read(app, "/api/v1/teams", admin).await.body[0]["id"].as_str().unwrap().to_owned();
+    let member = format!("/api/v1/teams/{team}/members/{}", queue.bob_id);
+    assert_eq!(status(app, Method::PUT, &member, admin, json!({ "role": "lead" })).await, 204);
+    let board = create(app, &format!("{project}/boards"), bob, json!({ "name": "Web" })).await;
+    let team = create(app, "/api/v1/teams", admin, json!({ "name": "Both" })).await;
+    let member = format!("/api/v1/teams/{team}/members/{}", queue.bob_id);
+    assert_eq!(status(app, Method::PUT, &member, admin, json!({ "role": "member" })).await, 204);
+    let second = create(app, "/api/v1/projects", admin, json!({ "name": "Second", "teams": [team] })).await;
+    let second = format!("/api/v1/projects/{second}");
+    assert_eq!(status(app, Method::GET, &second, bob, Value::Null).await, 200);
+
+    let (_, key) = runner(app, admin, "Office", project).await;
+    let run = queue.start().await;
+    let token = token(&claim(app, &key).await);
+
+    assert_eq!(status(app, Method::GET, project, &token, Value::Null).await, 200);
+    assert_eq!(status(app, Method::GET, &second, &token, Value::Null).await, 404);
+    for path in ["/api/v1/me", "/api/v1/projects", "/api/v1/questions", "/api/v1/runners", "/api/v1/live"] {
+        assert_eq!(status(app, Method::GET, path, &token, Value::Null).await, 403, "{path}");
+    }
+    assert_eq!(status(app, Method::DELETE, project, &token, Value::Null).await, 403);
+
+    // Only people say that something is done or reached.
+    let items = format!("/api/v1/boards/{board}/items");
+    let item = |lane: &str| json!({ "kind": "user_story", "title": "Sign in", "lane": lane });
+    assert_eq!(status(app, Method::POST, &items, &token, item("done")).await, 403);
+    let made = send(app, Method::POST, &items, &token, item("backlog")).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    let to = |lane: &str| json!({ "lane": lane, "before": null });
+    let moved = format!("{items}/{}/move", made.body["number"]);
+    assert_eq!(status(app, Method::POST, &moved, &token, to("done")).await, 403);
+    assert_eq!(status(app, Method::POST, &moved, &token, to("review")).await, 204);
+    let milestones = format!("{project}/milestones");
+    assert_eq!(
+        status(app, Method::POST, &milestones, &token, json!({ "name": "B", "reached": true })).await,
+        403
+    );
+    let beta = create(app, &milestones, &token, json!({ "name": "Beta" })).await;
+    let beta = format!("/api/v1/milestones/{beta}");
+    let change = |reached: bool| json!({ "name": "Beta 1", "reached": reached, "version": 1 });
+    assert_eq!(status(app, Method::PUT, &beta, &token, change(true)).await, 403);
+    assert_eq!(status(app, Method::PUT, &beta, &token, change(false)).await, 204);
+
+    // The run is written by its runner alone.
+    let (path, save) = (format!("/api/v1/runs/{run}"), "/api/v1/runner/run");
+    assert_eq!(status(app, Method::PUT, &path, bob, queue.draft(9, "done")).await, 403);
+    assert_eq!(status(app, Method::PUT, save, bob, queue.draft(9, "done")).await, 401);
+    assert_eq!(status(app, Method::PUT, save, &token, queue.draft(2, "running")).await, 204);
+    assert_eq!(queue.state(&run).await["records"][0]["state"], "done");
+    assert_eq!(status(app, Method::PUT, save, &token, queue.draft(3, "done")).await, 204);
+    assert_eq!(status(app, Method::GET, project, &token, Value::Null).await, 401);
+    let seen = read(app, &path, cid).await.body;
+    assert_eq!((&seen["state"], &seen["runner"]["name"]), (&json!("done"), &json!("Office")));
+    assert_eq!(queue.control(&run, "resume", bob).await, 409);
+}
+
+#[tokio::test]
+async fn a_lost_run_goes_to_another_runner_but_not_forever() {
+    let queue = queue().await;
+    let Queue { app, admin, bob, project, .. } = &queue;
+    let (_, first) = runner(app, admin, "First", project).await;
+    let (_, second) = runner(app, admin, "Second", project).await;
+    let run = queue.start().await;
+    let save = "/api/v1/runner/run";
+    let old = token(&claim(app, &first).await);
+    assert_eq!(status(app, Method::PUT, save, &old, queue.draft(2, "running")).await, 204);
+    lose(app, &run).await;
+    assert_eq!(status(app, Method::PUT, save, &old, queue.draft(3, "running")).await, 401);
+    let claimed = claim(app, &second).await;
+    assert_eq!((&claimed["revision"], &claimed["records"][0]["step"]), (&json!(2), &json!("a")));
+    // The first one wakes up again, too late.
+    assert_eq!(status(app, Method::PUT, save, &old, queue.draft(9, "done")).await, 401);
+    assert_eq!(status(app, Method::PUT, save, &token(&claimed), queue.draft(3, "running")).await, 204);
+
+    // One that is shut down gives it back, which is no loss.
+    let release = "/api/v1/runner/run/release";
+    assert_eq!(status(app, Method::POST, release, &token(&claimed), json!({})).await, 204);
+    for _ in 0..3 {
+        assert_eq!(claim(app, &first).await["id"], json!(run));
+        lose(app, &run).await;
+    }
+    assert_eq!(claim(app, &first).await, Value::Null);
+    let seen = queue.state(&run).await;
+    assert_eq!((&seen["state"], &seen["runner"]["problem"]), (&json!("failed"), &json!("lost")));
+
+    // The user tries again. This time the runner says why it cannot.
+    assert_eq!(queue.control(&run, "resume", bob).await, 204);
+    let again = token(&claim(app, &first).await);
+    assert_eq!(status(app, Method::POST, release, &again, json!({ "problem": "no model" })).await, 204);
+    let seen = queue.state(&run).await;
+    assert_eq!((&seen["state"], &seen["runner"]["problem"]), (&json!("failed"), &json!("no model")));
+    assert_eq!(claim(app, &first).await, Value::Null);
+}
+
+#[tokio::test]
+async fn a_run_stops_and_goes_on_as_its_user_wants() {
+    let queue = queue().await;
+    let Queue { app, admin, bob, cid, project, .. } = &queue;
+    let (_, key) = runner(app, admin, "Office", project).await;
+    let run = queue.start().await;
+    // Nobody has it yet, so it stops at once.
+    assert_eq!(queue.control(&run, "pause", cid).await, 403);
+    assert_eq!(queue.control(&run, "pause", bob).await, 204);
+    assert_eq!(queue.state(&run).await["state"], "paused");
+    assert_eq!(claim(app, &key).await, Value::Null);
+    assert_eq!(queue.control(&run, "resume", admin).await, 403);
+    assert_eq!(queue.control(&run, "resume", bob).await, 204);
+
+    let claimed = claim(app, &key).await;
+    let (token, revision) = (token(&claimed), claimed["revision"].as_i64().unwrap());
+    // The runner hears of it, and saves the state itself.
+    assert_eq!(queue.control(&run, "pause", bob).await, 204);
+    assert_eq!(queue.state(&run).await["state"], "running");
+    let renewed = send(app, Method::POST, "/api/v1/runner/run/renew", &token, Value::Null).await.body;
+    assert_eq!(renewed["wanted"], "pause");
+    let paused = queue.draft(revision + 1, "paused");
+    assert_eq!(status(app, Method::PUT, "/api/v1/runner/run", &token, paused).await, 204);
+    assert_eq!(status(app, Method::POST, "/api/v1/runner/run/release", &token, json!({})).await, 204);
+    assert_eq!(queue.control(&run, "resume", bob).await, 204);
+
+    // A runner that vanishes before it can stop does not hold up the end, which a lead may want, too.
+    claim(app, &key).await;
+    assert_eq!(queue.control(&run, "cancel", admin).await, 204);
+    lose(app, &run).await;
+    assert_eq!(claim(app, &key).await, Value::Null);
+    assert_eq!(queue.state(&run).await["state"], "cancelled");
+}
+
+#[tokio::test]
+async fn only_whoever_started_a_run_answers_its_questions() {
+    let queue = queue().await;
+    let Queue { app, admin, bob, cid, project, .. } = &queue;
+    let (_, key) = runner(app, admin, "Office", project).await;
+    let run = queue.start().await;
+    let run_token = token(&claim(app, &key).await);
+    let ask = "/api/v1/runner/run/questions";
+    let question = |kind: &str, step: &str| {
+        json!({ "id": Uuid::new_v4(), "kind": kind, "step": step, "round": 1, "question": {
+            "title": "Create a board", "options": [{ "optionId": "allow_once" }, { "optionId": "reject_once" }] } })
+    };
+    let permission = question("permission", "a");
+    for _ in 0..2 {
+        assert_eq!(status(app, Method::POST, ask, &run_token, permission.clone()).await, 204);
+    }
+    assert_eq!(read(app, "/api/v1/questions", cid).await.body, json!([]));
+    let open = read(app, "/api/v1/questions", bob).await.body;
+    assert_eq!(
+        (open.as_array().unwrap().len(), &open[0]["workflow"], &open[0]["project"]),
+        (1, &json!("Build"), &json!("Shop"))
+    );
+    let path = |question: &Value| format!("/api/v1/questions/{}/answer", question["id"].as_str().unwrap());
+    let allow = json!({ "option": "allow_once" });
+    assert_eq!(status(app, Method::POST, &path(&permission), cid, allow.clone()).await, 404);
+    assert_eq!(status(app, Method::POST, &path(&permission), admin, allow.clone()).await, 404);
+    assert_eq!(status(app, Method::POST, &path(&permission), &run_token, allow.clone()).await, 403);
+    assert_eq!(
+        status(app, Method::POST, &path(&permission), bob, json!({ "option": "allow_all" })).await,
+        400
+    );
+    assert_eq!(status(app, Method::POST, &path(&permission), bob, allow.clone()).await, 204);
+    assert_eq!(status(app, Method::POST, &path(&permission), bob, allow.clone()).await, 404);
+    let renew = "/api/v1/runner/run/renew";
+    let renewed = send(app, Method::POST, renew, &run_token, Value::Null).await.body;
+    assert_eq!((&renewed["answers"][0]["id"], &renewed["answers"][0]["answer"]), (&permission["id"], &allow));
+    let own = format!("{ask}/{}", permission["id"].as_str().unwrap());
+    assert_eq!(status(app, Method::DELETE, &own, &run_token, Value::Null).await, 204);
+
+    // An approval can wait without a runner. The answer puts the run back in the queue.
+    let approval = question("approval", "look");
+    let lost = question("permission", "a");
+    for question in [&approval, &question("approval", "look"), &lost] {
+        assert_eq!(status(app, Method::POST, ask, &run_token, question.clone()).await, 204);
+    }
+    assert_eq!(
+        status(app, Method::PUT, "/api/v1/runner/run", &run_token, queue.draft(2, "waiting")).await,
+        204
+    );
+    assert_eq!(status(app, Method::POST, "/api/v1/runner/run/release", &run_token, json!({})).await, 204);
+    assert_eq!(claim(app, &key).await, Value::Null);
+    let open = read(app, "/api/v1/questions", bob).await.body;
+    assert_eq!((open.as_array().unwrap().len(), &open[0]["id"]), (1, &approval["id"]));
+    let yes = json!({ "approved": true, "note": " Good " });
+    assert_eq!(status(app, Method::POST, &path(&approval), bob, yes).await, 204);
+    let claimed = claim(app, &key).await;
+    assert_eq!(claimed["answers"][0]["answer"], json!({ "approved": true, "note": "Good" }));
+    assert_eq!((&claimed["answers"][0]["step"], &claimed["id"]), (&json!("look"), &json!(run)));
+
+    // Who may not work in the project any more has no runner that does.
+    let team = read(app, "/api/v1/teams", admin).await.body[0]["id"].as_str().unwrap().to_owned();
+    let member = format!("/api/v1/teams/{team}/members/{}", queue.bob_id);
+    assert_eq!(status(app, Method::DELETE, &member, admin, Value::Null).await, 204);
+    assert_eq!(status(app, Method::GET, project, &token(&claimed), Value::Null).await, 404);
+    assert_eq!(status(app, Method::POST, renew, &token(&claimed), Value::Null).await, 401);
+    let seen = read(app, &format!("/api/v1/runs/{run}"), cid).await.body;
+    assert_eq!((&seen["state"], &seen["runner"]["problem"]), (&json!("failed"), &json!("rights")));
+
+    app.store.delete_user(queue.bob_id).await.unwrap();
+    let seen = read(app, &format!("/api/v1/runs/{run}"), cid).await.body;
+    assert_eq!(seen["state"], "cancelled");
+}

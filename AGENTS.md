@@ -35,6 +35,7 @@ src/                  the server (axum)
   pm2.rs              PM²: roles and their rights, statuses, phase gates, documents; no database
   milestones.rs       requests for the milestones of projects
   workflows.rs        workflows of agents, their versions and runs; the server runs nothing
+  runners.rs          programs that work off runs: their keys, the queue, questions to the user (store/runners.rs)
   units.rs            requests for portfolios, programmes, roles, steps, documents and decisions
   db/                 one interface to PostgreSQL, MariaDB, SQL Server and Oracle; migrate.rs applies migrations/
   backup.rs           saves the database to a file and reads it back, also into another kind of database
@@ -124,6 +125,11 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   step, with a token of its own. The token of the server never goes there. There is no tool to delete, and "Done" and
   "reached" stay with the user. Removing a worktree never loses uncommitted work without the token of the state the user
   has seen.
+- A run on a runner belongs to it only while it is leased. Whatever changes its row in `workflow_jobs` locks that row first
+  (`lock` in `src/store/runners.rs`), and each claim makes a new token, so a runner that has lost the run cannot write.
+- The token of a run has the rights of its user in one project, and opens only `RUN_REQUESTS` in `src/auth/session.rs`. Add
+  nothing there that deletes, answers questions or reaches beyond the project. What only people decide asks
+  `Caller::is_person`.
 - What a run has done is kept in the format of `persuader-workflows`, never in that of adk-graph, which stays pinned.
 - The workbench pins all crates of this repository at one commit.
 - Attachments can be long: agents get them in pieces, pictures made smaller. Never put the whole of one into a prompt.

@@ -18,6 +18,7 @@ mod plugins;
 mod pm2;
 mod profiles;
 mod projects;
+mod runners;
 mod secret;
 mod settings;
 mod setup;
@@ -214,6 +215,7 @@ fn router(app: App) -> Router {
         .merge(milestones::router())
         .merge(units::router())
         .merge(workflows::router())
+        .merge(runners::router())
         .merge(live::router())
         .merge(knowledge::router())
         .merge(extensions::router())

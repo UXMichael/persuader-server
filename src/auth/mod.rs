@@ -12,7 +12,7 @@ mod oidc;
 mod proof;
 mod session;
 
-pub use session::{Active, Admin, Caller};
+pub use session::{Active, Admin, Caller, authorization, run_user};
 
 use crate::{
     App,

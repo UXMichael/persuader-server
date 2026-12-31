@@ -47,6 +47,7 @@ async fn create(
     Json(draft): Json<MilestoneDraft>,
 ) -> ApiResult<(StatusCode, Json<Created>)> {
     allowed(open_project(&app, &caller, project).await?.work)?;
+    allowed(caller.is_person() || !draft.reached)?;
     Ok(created(app.store.create_milestone(project, &checked(draft)?).await?))
 }
 
@@ -64,6 +65,11 @@ async fn update(
     Json(change): Json<Change>,
 ) -> ApiResult<StatusCode> {
     let project = project_of(&app, &caller, id).await?;
+    if !caller.is_person() {
+        let milestones = app.store.milestones(Some(project)).await?;
+        let known = milestones.iter().find(|milestone| milestone.id == id).ok_or(ApiError::NotFound)?;
+        allowed(known.reached_at.is_some() == change.draft.reached)?;
+    }
     app.store.update_milestone(project, id, change.version, &checked(change.draft)?).await?;
     Ok(StatusCode::NO_CONTENT)
 }

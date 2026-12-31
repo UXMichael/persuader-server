@@ -1,0 +1,467 @@
+//! Runners: programs beside the server that run workflows for its users, see `store/runners.rs`.
+//!
+//! An administrator creates a runner, gets its key once, and releases it for projects. Whoever works in such a project
+//! can give it a run. The runner signs in with its key only to ask for work. For each run it gets a token, which has
+//! the rights of the user who started it, in this one project, for a few requests, and ends with the run. What the
+//! agents want to know goes to that user; nothing here answers for them.
+
+use crate::{
+    App,
+    auth::{Active, Admin, Caller, authorization, run_user},
+    error::{ApiError, ApiResult, Issue},
+    profiles::check_names,
+    projects::{Created, allowed, created, invalid, open_project},
+    store::{
+        Answered, LEASE, Named, NewJob, NewQuestion, Question, QuestionKind, RUNNER_KEY, RunDraft,
+        RunnerInfo, SavedWorkflow, Scope, State as AccountState, Wanted, WorkflowAgent,
+    },
+    workflows::{MAX_RUN, check_run, issues, open_workflow, work_workflow},
+};
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, FromRequestParts, Path, State},
+    http::{StatusCode, request::Parts},
+    routing::{delete, get, post, put},
+};
+use chrono::{DateTime, Utc};
+use persuader_workflows::{MAX_TEXT, Record, RunState};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
+
+const MAX_PROBLEM: usize = 2_000;
+const MAX_STEP: usize = 1_000;
+
+pub fn router() -> Router<App> {
+    Router::new()
+        .route("/api/v1/runners", get(runners).post(create))
+        .route("/api/v1/runners/{id}", put(update).delete(remove))
+        .route("/api/v1/runners/{id}/key", post(new_key))
+        .route("/api/v1/runs/{id}/pause", post(pause))
+        .route("/api/v1/runs/{id}/resume", post(resume))
+        .route("/api/v1/runs/{id}/cancel", post(cancel))
+        .route("/api/v1/questions", get(questions))
+        .route("/api/v1/questions/{id}/answer", post(answer))
+        .route("/api/v1/runner/claim", post(claim))
+        .route("/api/v1/runner/run", put(save).layer(DefaultBodyLimit::max(MAX_RUN)))
+        .route("/api/v1/runner/run/renew", post(renew))
+        .route("/api/v1/runner/run/release", post(release))
+        .route("/api/v1/runner/run/questions", post(ask))
+        .route("/api/v1/runner/run/questions/{id}", delete(drop_question))
+}
+
+// Administrators
+
+#[derive(Serialize)]
+struct Runners {
+    runners: Vec<RunnerInfo>,
+    /// All that they can be released for.
+    projects: Vec<Named>,
+}
+
+async fn runners(State(app): State<App>, _: Admin) -> ApiResult<Json<Runners>> {
+    let projects = app.store.projects().await?.into_iter();
+    Ok(Json(Runners {
+        runners: app.store.runners().await?,
+        projects: projects.map(|project| Named { id: project.id, name: project.name }).collect(),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewRunner {
+    name: String,
+    #[serde(default)]
+    projects: HashSet<Uuid>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunnerChange {
+    name: String,
+    blocked: bool,
+    projects: HashSet<Uuid>,
+}
+
+#[derive(Serialize)]
+struct NewKey {
+    id: Uuid,
+    /// Shown only this once.
+    key: String,
+}
+
+async fn check_runner(app: &App, name: &str, projects: HashSet<Uuid>) -> ApiResult<Vec<Uuid>> {
+    let mut found = check_names(name, "");
+    let known: HashSet<Uuid> = app.store.projects().await?.into_iter().map(|project| project.id).collect();
+    if !projects.is_subset(&known) {
+        found.push(Issue { path: "projects".into(), message: "There is no such project.".into() });
+    }
+    invalid(found)?;
+    Ok(projects.into_iter().collect())
+}
+
+async fn create(
+    State(app): State<App>,
+    _: Admin,
+    Json(new): Json<NewRunner>,
+) -> ApiResult<(StatusCode, Json<NewKey>)> {
+    let name = new.name.trim();
+    let projects = check_runner(&app, name, new.projects).await?;
+    let (id, key) = app.store.create_runner(name, &projects).await?;
+    Ok((StatusCode::CREATED, Json(NewKey { id, key })))
+}
+
+async fn update(
+    State(app): State<App>,
+    _: Admin,
+    Path(id): Path<Uuid>,
+    Json(change): Json<RunnerChange>,
+) -> ApiResult<StatusCode> {
+    let name = change.name.trim();
+    let projects = check_runner(&app, name, change.projects).await?;
+    app.store.update_runner(id, name, change.blocked, &projects).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove(State(app): State<App>, _: Admin, Path(id): Path<Uuid>) -> ApiResult<StatusCode> {
+    app.store.delete_runner(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn new_key(State(app): State<App>, _: Admin, Path(id): Path<Uuid>) -> ApiResult<Json<NewKey>> {
+    Ok(Json(NewKey { id, key: app.store.new_runner_key(id).await? }))
+}
+
+// Users
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Start {
+    /// The one that the user has seen.
+    version: i64,
+    #[serde(default)]
+    task: String,
+}
+
+/// The workflow with all that it uses, so that later changes do not reach the run.
+#[derive(Serialize)]
+struct Plan {
+    agents: Vec<WorkflowAgent>,
+    workflows: Vec<SavedWorkflow>,
+}
+
+async fn plan(app: &App, project: Uuid, root: Uuid) -> ApiResult<Plan> {
+    let known = app.store.workflows(project).await?.into_iter();
+    let mut known: HashMap<_, _> = known.map(|workflow| (workflow.id, workflow)).collect();
+    let (mut workflows, mut agents, mut open) = (vec![], HashSet::new(), vec![root]);
+    while let Some(id) = open.pop() {
+        let Some(workflow) = known.remove(&id) else { continue };
+        open.extend(workflow.definition.workflows());
+        agents.extend(workflow.definition.agents());
+        workflows.push(workflow);
+    }
+    let all = app.store.workflow_agents(project).await?.into_iter();
+    Ok(Plan { agents: all.filter(|agent| agents.contains(&agent.id)).collect(), workflows })
+}
+
+pub async fn start(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path(id): Path<Uuid>,
+    Json(start): Json<Start>,
+) -> ApiResult<(StatusCode, Json<Created>)> {
+    let (workflow, open) = work_workflow(&app, &caller, id).await?;
+    let project = open.project.id;
+    if workflow.version != start.version {
+        return Err(ApiError::Outdated);
+    }
+    let task = start.task.trim();
+    if task.chars().count() > MAX_TEXT {
+        invalid(vec![Issue { path: "task".into(), message: "The text is too long.".into() }])?;
+    }
+    if app.store.project_runners(project).await?.is_empty() {
+        return Err(ApiError::BadRequest("No runner is released for the project."));
+    }
+    let plan = plan(&app, project, id).await?;
+    let gaps = plan.workflows.iter().flat_map(|workflow| {
+        let problems = [workflow.definition.faults(), workflow.definition.gaps()].concat();
+        issues(problems)
+    });
+    invalid(gaps.collect())?;
+    let new = NewJob {
+        user: caller.user.id,
+        project,
+        workflow: id,
+        version: workflow.version,
+        task,
+        plan: serde_json::to_value(plan)?,
+    };
+    Ok(created(app.store.queue_run(new).await?))
+}
+
+async fn control(app: &App, caller: &Caller, id: Uuid, wanted: Wanted) -> ApiResult<StatusCode> {
+    let run = app.store.run(id).await?.ok_or(ApiError::NotFound)?;
+    let (_, open) = open_workflow(app, caller, run.workflow_id).await?;
+    // It goes on with the rights of whoever started it, so only they decide that. Leads can stop it.
+    let own = open.work && run.user_id == Some(caller.user.id);
+    allowed(own || wanted != Wanted::Run && open.manage)?;
+    app.store.want(id, wanted).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn pause(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    control(&app, &caller, id, Wanted::Pause).await
+}
+
+async fn resume(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    control(&app, &caller, id, Wanted::Run).await
+}
+
+async fn cancel(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    control(&app, &caller, id, Wanted::Cancel).await
+}
+
+/// Those that wait for the caller, in all projects.
+async fn questions(State(app): State<App>, Active(caller): Active) -> ApiResult<Json<Vec<Question>>> {
+    Ok(Json(app.store.questions(caller.user.id).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Approval {
+    approved: bool,
+    #[serde(default)]
+    note: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Permission {
+    /// One of the options of the question; null rejects.
+    option: Option<String>,
+}
+
+fn check_answer(question: &Question, answer: Value) -> ApiResult<Value> {
+    const WRONG: ApiError = ApiError::BadRequest("The answer does not fit the question.");
+    match question.kind {
+        QuestionKind::Approval => {
+            let Approval { approved, note } = serde_json::from_value(answer).map_err(|_| WRONG)?;
+            let note = note.trim();
+            if note.chars().count() > MAX_TEXT {
+                return Err(ApiError::BadRequest("The note is too long."));
+            }
+            Ok(json!({ "approved": approved, "note": note }))
+        }
+        QuestionKind::Permission => {
+            let Permission { option } = serde_json::from_value(answer).map_err(|_| WRONG)?;
+            let offered = question.question["options"].as_array().into_iter().flatten();
+            let mut offered = offered.filter_map(|option| option["optionId"].as_str());
+            if option.as_deref().is_some_and(|option| !offered.any(|offered| offered == option)) {
+                return Err(WRONG);
+            }
+            Ok(json!({ "option": option }))
+        }
+    }
+}
+
+/// Only whoever has started the run, and only as long as they work in the project.
+async fn answer(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path(id): Path<Uuid>,
+    Json(answer): Json<Value>,
+) -> ApiResult<StatusCode> {
+    let question = app.store.question(caller.user.id, id).await?.ok_or(ApiError::NotFound)?;
+    allowed(open_project(&app, &caller, question.project_id).await?.work)?;
+    app.store.answer_question(id, &check_answer(&question, answer)?).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// Runners
+
+/// A runner that asks for work.
+struct Runner(Uuid);
+
+impl FromRequestParts<App> for Runner {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, ApiError> {
+        match authorization(&parts.headers) {
+            Some(("Bearer", key)) if key.starts_with(RUNNER_KEY) => {
+                app.store.runner_of(key).await?.map(Self).ok_or(ApiError::SignInRequired)
+            }
+            _ => Err(ApiError::SignInRequired),
+        }
+    }
+}
+
+/// A runner that has a run.
+struct Running {
+    caller: Caller,
+    scope: Scope,
+    token: String,
+}
+
+impl FromRequestParts<App> for Running {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, ApiError> {
+        let (scheme, token) = authorization(&parts.headers).ok_or(ApiError::SignInRequired)?;
+        let (user, scope) = run_user(app, scheme, token).await?;
+        let caller = Caller { user, session: scope.run, scope: Some(scope) };
+        Ok(Self { caller, scope, token: token.to_owned() })
+    }
+}
+
+#[derive(Deserialize)]
+struct ClaimRequest {
+    /// Of the runner.
+    version: String,
+}
+
+#[derive(Serialize)]
+struct ClaimedRun {
+    id: Uuid,
+    /// For all requests about the run from now on.
+    token: String,
+    /// The runner has to renew it within this time.
+    lease_seconds: i64,
+    project_id: Uuid,
+    workflow_id: Uuid,
+    workflow_version: i64,
+    user_id: Uuid,
+    user: String,
+    task: String,
+    plan: Value,
+    revision: i64,
+    state: RunState,
+    records: Vec<Record>,
+    started_at: DateTime<Utc>,
+    /// To questions of the runner that had it before.
+    answers: Vec<Answered>,
+}
+
+/// Null when there is nothing to do.
+async fn claim(
+    State(app): State<App>,
+    Runner(runner): Runner,
+    Json(request): Json<ClaimRequest>,
+) -> ApiResult<Json<Option<ClaimedRun>>> {
+    let version: String = request.version.chars().take(80).collect();
+    let Some(claim) = app.store.claim_run(runner, &version).await? else { return Ok(Json(None)) };
+    let id = claim.run;
+    let user = app.store.user(claim.user).await?.ok_or(ApiError::NotFound)?;
+    let scope = Scope { run: id, project: claim.project };
+    let caller = Caller { user, session: id, scope: Some(scope) };
+    if !still_works(&app, &caller, scope).await? {
+        app.store.release_run(id, &claim.token, Some("rights")).await?;
+        return Ok(Json(None));
+    }
+    let run = app.store.run(id).await?.ok_or(ApiError::NotFound)?;
+    Ok(Json(Some(ClaimedRun {
+        id,
+        token: claim.token,
+        lease_seconds: LEASE.num_seconds(),
+        project_id: claim.project,
+        workflow_id: run.workflow_id,
+        workflow_version: run.workflow_version,
+        user_id: claim.user,
+        user: caller.user.name,
+        task: run.task,
+        plan: claim.plan,
+        revision: run.revision,
+        state: run.state,
+        records: app.store.run_records(id).await?,
+        started_at: run.started_at,
+        answers: app.store.answers(id).await?,
+    })))
+}
+
+/// Whether the user may still do what the run does in their name.
+async fn still_works(app: &App, caller: &Caller, scope: Scope) -> ApiResult<bool> {
+    match open_project(app, caller, scope.project).await {
+        Ok(open) => Ok(open.work && caller.user.state == AccountState::Active),
+        Err(ApiError::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+#[derive(Serialize)]
+struct Renewed {
+    wanted: Wanted,
+    /// They stay until the runner deletes the questions.
+    answers: Vec<Answered>,
+}
+
+async fn renew(State(app): State<App>, running: Running) -> ApiResult<Json<Renewed>> {
+    let Running { caller, scope, token } = running;
+    if !still_works(&app, &caller, scope).await? {
+        app.store.release_run(scope.run, &token, Some("rights")).await?;
+        return Err(ApiError::SignInRequired);
+    }
+    let wanted = app.store.renew_run(scope.run, &token).await?.ok_or(ApiError::SignInRequired)?;
+    Ok(Json(Renewed { wanted, answers: app.store.answers(scope.run).await? }))
+}
+
+/// The whole run each time, as tools send theirs.
+async fn save(
+    State(app): State<App>,
+    running: Running,
+    Json(draft): Json<RunDraft>,
+) -> ApiResult<StatusCode> {
+    check_run(&app, &draft).await?;
+    app.store.save_job(running.scope, &running.token, &draft).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Release {
+    /// Why the runner cannot run it; without one, another runner goes on.
+    #[serde(default)]
+    problem: Option<String>,
+}
+
+async fn release(
+    State(app): State<App>,
+    running: Running,
+    Json(release): Json<Release>,
+) -> ApiResult<StatusCode> {
+    let problem: Option<String> = release.problem.map(|text| text.chars().take(MAX_PROBLEM).collect());
+    app.store.release_run(running.scope.run, &running.token, problem.as_deref()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn ask(
+    State(app): State<App>,
+    running: Running,
+    Json(question): Json<NewQuestion>,
+) -> ApiResult<StatusCode> {
+    if question.step.is_empty() || question.step.len() > MAX_STEP {
+        return Err(ApiError::BadRequest("The step is missing."));
+    }
+    app.store.ask(running.scope.run, &question).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn drop_question(
+    State(app): State<App>,
+    running: Running,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    app.store.drop_question(running.scope.run, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}

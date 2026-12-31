@@ -319,7 +319,7 @@ way. Lines may lead back; each workflow has a highest number of rounds, so that 
 
 - **The server runs nothing.** It keeps the drawing with all versions and what each run has done. The
   [workbench](https://github.com/UXMichael/persuader-workbench) runs a workflow on the computer of the user, with their
-  models and approval rules.
+  models and approval rules. A [runner](#runners) can do it instead, also while that computer is off.
 - Whoever works in the project may see, change and start its workflows; those above it only look. Only the user who
   started a run writes to it.
 - Every change is a new version, and a run stays with the version it began with.
@@ -340,6 +340,41 @@ way. Lines may lead back; each workflow has a highest number of rounds, so that 
 
 The format is in [`crates/persuader-workflows`](crates/persuader-workflows), which the tools use, too. [`crates/persuader-runs`](crates/persuader-runs)
 runs workflows on the computer of a tool; the server itself runs nothing.
+
+### Runners
+
+A runner is a program on a computer of its own that asks the server for runs and works them off. The server has the
+interface for it; **the program itself does not exist yet**.
+
+- Only administrators create a runner, and release it for single projects. Its key is shown once. Whoever has it gets the
+  runs of these projects, so keep it like a password: it is not bound to a device key, and works also with
+  `PERSUADER_SERVER_DEVICE_KEYS=true`.
+- Whoever works in a project can start its workflows on a runner. The run works with the workflows and agents as they were
+  at that moment.
+- For each run the runner gets a token that is valid for a minute and has to be renewed. It has the rights of the user who
+  started the run, in this one project, without deleting anything, moving a work item to Done or marking a milestone as
+  reached. When the user loses the project, or the runner is blocked, the token ends at once.
+- What the agents ask is saved. Only the user who started the run can answer, and nobody answers for them.
+- When a runner vanishes, another one goes on with the run after a minute. After three times it has failed, with the
+  problem `lost`.
+- Whoever started a run can pause, resume and cancel it; who leads the project can pause and cancel it.
+
+| Request of a user | |
+|---|---|
+| `GET`, `POST /api/v1/runners`, `PUT`, `DELETE .../<id>` | administrators only; `name`, `blocked` and `projects` (ids). The answer to `POST` has the `key` |
+| `POST /api/v1/runners/<id>/key` | a new `key`; the old one ends |
+| `GET /api/v1/projects/<id>/workflows` | also has the `runners` of the project and whether they are `online` |
+| `POST /api/v1/workflows/<id>/runs` | starts a run on a runner, with the `version` the user has seen and the `task` |
+| `POST /api/v1/runs/<id>/pause`, `/resume`, `/cancel` | |
+| `GET /api/v1/questions`, `POST .../<id>/answer` | open questions to the user; an answer has the `option` of a permission, or `approved` and `note` |
+
+| Request of a runner | |
+|---|---|
+| `POST /api/v1/runner/claim` | with its key as `Authorization: Bearer` and its `version`: the next run with its token, or `null` |
+| `PUT /api/v1/runner/run` | with the token of the run, as all below: the whole run as the runner knows it |
+| `POST /api/v1/runner/run/renew` | extends the token; the answer has what the user wants (`run`, `pause`, `cancel`) and new `answers` |
+| `POST /api/v1/runner/run/release` | gives the run back, with a `problem` if it cannot go on |
+| `POST /api/v1/runner/run/questions`, `DELETE .../<id>` | asks the user, and removes a question once its answer has arrived |
 
 ## Portfolios, programmes and projects after PM²
 
