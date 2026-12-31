@@ -1,0 +1,229 @@
+//! Whole runs with a server and an agent that only play their parts.
+
+use crate::{Options, Runner, job, server};
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use clap::Parser;
+use persuader_agent::fake;
+use persuader_workflows::McpServer;
+use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tempfile::TempDir;
+use tokio::sync::watch;
+
+const AGENT: &str = "0198a000-0000-7000-8000-000000000001";
+const WORKFLOW: &str = "0198a000-0000-7000-8000-000000000002";
+const OTHER: &str = "0198a000-0000-7000-8000-000000000003";
+
+/// The agent in the tests below: this program again, see [`fake`].
+#[test]
+fn fake_agent() {
+    fake::run();
+}
+
+#[derive(Default)]
+struct Said {
+    requests: Vec<(String, Value)>,
+    answers: Vec<Value>,
+    wanted: Option<&'static str>,
+    /// What the user answers at once.
+    reply: Option<Value>,
+    lost: bool,
+}
+
+type Shared = Arc<Mutex<Said>>;
+
+async fn answer(State(said): State<Shared>, method: Method, uri: Uri, body: Bytes) -> Response {
+    let mut said = said.lock().unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let what = format!("{method} {}", uri.path().strip_prefix("/api/v1/runner/run").unwrap());
+    said.requests.push((what.clone(), body.clone()));
+    if said.lost {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match what.as_str() {
+        "POST /questions" => {
+            if let Some(reply) = said.reply.take() {
+                let mut question = body;
+                question["answer"] = reply;
+                said.answers.push(question);
+            }
+        }
+        "POST /renew" => {
+            let wanted = said.wanted.unwrap_or("run");
+            let body = json!({ "wanted": wanted, "answers": said.answers }).to_string();
+            return ([("content-type", "application/json")], body).into_response();
+        }
+        _ => {
+            if let Some(id) = what.strip_prefix("DELETE /questions/") {
+                said.answers.retain(|answer| answer["id"] != id);
+            }
+        }
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+struct Stage {
+    runner: Runner,
+    said: Shared,
+    _data: TempDir,
+}
+
+async fn stage(behavior: &'static str, options: &[&str]) -> Stage {
+    let said = Shared::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().fallback(answer).with_state(Arc::clone(&said));
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let data = tempfile::tempdir().unwrap();
+    let folder = data.path().to_str().unwrap();
+    let options = [&["runner", "--server", &url, "--data-dir", folder], options].concat();
+    let agent = move |folder: &Path| {
+        let mut command = fake::command("tests::fake_agent", behavior);
+        command.current_dir(folder);
+        command
+    };
+    let runner = Runner {
+        options: Options::parse_from(options),
+        url: url.parse().unwrap(),
+        servers: vec![],
+        agent: Arc::new(agent),
+    };
+    Stage { runner, said, _data: data }
+}
+
+/// A run of an agent, then an approval, then the agent again.
+fn claimed(agent: Value, records: Value, answers: Value) -> server::Claimed {
+    let step = |id: &str, name: &str| json!({ "id": id, "name": name, "kind": "agent", "agent": AGENT, "task": name, "x": 0, "y": 0 });
+    let line = |id: &str, from: &str, to: &str| json!({ "id": id, "from": from, "to": to });
+    let workflow = json!({
+        "format": 1,
+        "steps": [step("a", "Write"), step("b", "Send"),
+            { "id": "ok", "name": "Look", "kind": "approval", "task": "Is it fine?", "x": 0, "y": 0 }],
+        "lines": [line("1", "start", "a"), line("2", "a", "ok"), line("3", "ok", "b")],
+    });
+    serde_json::from_value(json!({
+        "id": OTHER, "token": "run_1", "lease_seconds": 60, "project_id": OTHER, "workflow_id": WORKFLOW,
+        "workflow_version": 1, "user_id": OTHER, "user": "Bob", "task": "", "revision": 1, "state": "running",
+        "started_at": "2026-12-31T10:00:00Z", "records": records, "answers": answers,
+        "plan": {
+            "agents": [{ "id": AGENT, "name": "Writer", "version": 1, "definition": agent }],
+            "workflows": [{ "id": WORKFLOW, "name": "Letter", "version": 1, "definition": workflow }],
+        },
+    }))
+    .unwrap()
+}
+
+impl Stage {
+    async fn work(&self, claimed: server::Claimed) {
+        let (_stop, stopping) = watch::channel(false);
+        let work = job::work(&self.runner, claimed, stopping);
+        tokio::time::timeout(Duration::from_secs(60), work).await.unwrap();
+        // Nothing is left on the computer.
+        assert_eq!(std::fs::read_dir(self.runner.options.runs_dir()).unwrap().count(), 0);
+    }
+
+    fn sent(&self, what: &str) -> Vec<Value> {
+        let said = self.said.lock().unwrap();
+        said.requests.iter().filter(|(request, _)| request == what).map(|(_, body)| body.clone()).collect()
+    }
+
+    fn last_state(&self) -> Value {
+        self.sent("PUT ").last().unwrap()["state"].clone()
+    }
+}
+
+#[tokio::test]
+async fn a_run_waits_for_an_approval_without_the_runner_and_goes_on_with_it() {
+    let stage = stage("repeats", &[]).await;
+    stage.work(claimed(json!({}), json!([]), json!([]))).await;
+    assert_eq!(stage.last_state(), "waiting");
+    let asked = stage.sent("POST /questions");
+    assert_eq!(asked.len(), 1);
+    assert_eq!((&asked[0]["kind"], &asked[0]["step"]), (&json!("approval"), &json!("ok")));
+    assert_eq!(asked[0]["question"]["message"], "Is it fine?");
+    assert_eq!(stage.sent("POST /release"), [json!({ "problem": null })]);
+
+    let records = stage.sent("PUT ").last().unwrap()["records"].clone();
+    let answer = json!([{ "id": AGENT, "kind": "approval", "step": "ok", "round": 1,
+        "answer": { "approved": true, "note": "Go" } }]);
+    stage.said.lock().unwrap().requests.clear();
+    stage.work(claimed(json!({}), records.clone(), answer)).await;
+    assert_eq!(stage.last_state(), "done");
+    let after = stage.sent("PUT ").last().unwrap()["records"].clone();
+    // The first step did not run again.
+    assert_eq!(after[0], records[0]);
+    assert_eq!((&after[1]["result"], after.as_array().unwrap().len()), (&json!("Go"), 3));
+    assert!(stage.sent("POST /release").is_empty(), "the end of the run has ended the token");
+}
+
+#[tokio::test]
+async fn a_question_of_an_agent_gets_the_answer_of_the_user() {
+    let stage = stage("asks", &[]).await;
+    stage.said.lock().unwrap().reply = Some(json!({ "option": "allow_once" }));
+    stage.work(claimed(json!({}), json!([]), json!([]))).await;
+    let asked = stage.sent("POST /questions");
+    assert_eq!(
+        (&asked[0]["kind"], &asked[0]["question"]["title"]),
+        (&json!("permission"), &json!("Tool call: fs/read"))
+    );
+    assert_eq!(stage.last_state(), "waiting");
+    let records = stage.sent("PUT ").last().unwrap()["records"].clone();
+    assert!(records[0]["result"].as_str().unwrap().contains("allow_once"), "{records}");
+}
+
+#[tokio::test]
+async fn a_run_stops_when_the_user_wants_it_or_another_runner_has_it() {
+    for (wanted, state) in [("pause", "paused"), ("cancel", "cancelled")] {
+        let stage = stage("asks", &[]).await;
+        stage.said.lock().unwrap().wanted = Some(wanted);
+        stage.work(claimed(json!({}), json!([]), json!([]))).await;
+        assert_eq!(stage.last_state(), state);
+        assert_eq!(stage.sent("POST /release").len(), usize::from(wanted == "pause"));
+    }
+    let stage = stage("asks", &[]).await;
+    stage.said.lock().unwrap().lost = true;
+    stage.work(claimed(json!({}), json!([]), json!([]))).await;
+    assert_eq!(stage.said.lock().unwrap().requests.len(), 1, "it has no say any more");
+}
+
+#[tokio::test]
+async fn a_runner_that_stops_leaves_the_run_to_another() {
+    let stage = stage("asks", &[]).await;
+    let (stop, stopping) = watch::channel(false);
+    let end = async {
+        while stage.sent("POST /questions").is_empty() && stage.sent("POST /release").is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        stop.send(true).unwrap();
+    };
+    tokio::join!(job::work(&stage.runner, claimed(json!({}), json!([]), json!([])), stopping), end);
+    assert_eq!(stage.last_state(), "running");
+    assert_eq!(stage.sent("POST /release"), [json!({ "problem": null })]);
+}
+
+#[tokio::test]
+async fn the_operator_sets_the_limits() {
+    let servers = json!([{ "name": "files", "command": "npx", "args": [] }]);
+    let mut stage = stage("repeats", &["--max-cost", "1.5"]).await;
+    let agent = json!({ "servers": servers });
+    stage.work(claimed(agent.clone(), json!([]), json!([]))).await;
+    let problem = stage.sent("POST /release")[0]["problem"].as_str().unwrap().to_owned();
+    assert!(problem.contains("`files`") && stage.sent("PUT ").is_empty(), "{problem}");
+
+    // Exactly this one, so another program with the same name stays out.
+    stage.runner.servers = serde_json::from_value::<Vec<McpServer>>(servers).unwrap();
+    stage.work(claimed(agent, json!([]), json!([]))).await;
+    assert_eq!(stage.last_state(), "waiting");
+
+    let spent =
+        json!([{ "step": "a", "round": 1, "name": "Write", "state": "done", "cost": 1.6, "started_at": 1 }]);
+    stage.said.lock().unwrap().requests.clear();
+    stage.work(claimed(json!({}), spent, json!([]))).await;
+    assert_eq!(stage.sent("POST /release"), [json!({ "problem": "cost" })]);
+}

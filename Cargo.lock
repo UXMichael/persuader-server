@@ -7413,8 +7413,31 @@ dependencies = [
 ]
 
 [[package]]
-name = "persuader-runs"
+name = "persuader-runner"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "clap",
+ "dotenvy",
+ "persuader-agent",
+ "persuader-client",
+ "persuader-runs",
+ "persuader-workflows",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "persuader-runs"
+version = "0.2.0"
 dependencies = [
  "adk-graph",
  "anyhow",
@@ -7436,7 +7459,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server"
-version = "0.24.0"
+version = "0.26.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -7490,7 +7513,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server-desktop"
-version = "0.24.0"
+version = "0.26.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

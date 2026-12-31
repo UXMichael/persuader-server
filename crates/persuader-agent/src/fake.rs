@@ -38,7 +38,7 @@ pub fn run() {
                     continue;
                 }
                 say("Hello");
-                if text == "ask" {
+                if text == "ask" || behavior == "asks" {
                     let params = json!({
                         "toolCall": {"title": "Tool call: fs/read", "rawInput": {"path": "x"}},
                         "options": [{"optionId": "allow_once"}, {"optionId": "reject_once"}],

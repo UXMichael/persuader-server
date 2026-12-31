@@ -7,6 +7,7 @@ mod knowledge;
 mod milestones;
 mod plugins;
 mod projects;
+mod runners;
 mod settings;
 mod units;
 mod workflows;
@@ -18,6 +19,7 @@ pub use milestones::*;
 pub use plugins::*;
 use projects::current;
 pub use projects::*;
+pub use runners::*;
 pub use units::*;
 pub use workflows::*;
 
@@ -304,7 +306,7 @@ impl Store {
         self.db.execute("DELETE FROM device_grants WHERE expires_at < {now}", vec![]).await?;
         let gone = values![Utc::now() - SERVER_GONE];
         self.db.execute("DELETE FROM servers WHERE seen_at < $1", gone).await?;
-        Ok(())
+        self.settle_lost().await
     }
 
     // Servers

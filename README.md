@@ -319,7 +319,7 @@ way. Lines may lead back; each workflow has a highest number of rounds, so that 
 
 - **The server runs nothing.** It keeps the drawing with all versions and what each run has done. The
   [workbench](https://github.com/UXMichael/persuader-workbench) runs a workflow on the computer of the user, with their
-  models and approval rules.
+  models and approval rules. A [runner](#runners) can do it instead, also while that computer is off.
 - Whoever works in the project may see, change and start its workflows; those above it only look. Only the user who
   started a run writes to it.
 - Every change is a new version, and a run stays with the version it began with.
@@ -340,6 +340,81 @@ way. Lines may lead back; each workflow has a highest number of rounds, so that 
 
 The format is in [`crates/persuader-workflows`](crates/persuader-workflows), which the tools use, too. [`crates/persuader-runs`](crates/persuader-runs)
 runs workflows on the computer of a tool; the server itself runs nothing.
+
+### Runners
+
+A runner is a program on a computer of its own that asks the server for runs and works them off. So far it runs workflows
+whose agents need no files: they work with the project on the server, and each run has an empty folder that is deleted
+afterwards. The pages for runners are not there yet, only the requests below.
+
+- Only administrators create a runner, and release it for single projects. Its key is shown once. Whoever has it gets the
+  runs of these projects, so keep it like a password: it is not bound to a device key, and works also with
+  `PERSUADER_SERVER_DEVICE_KEYS=true`.
+- Whoever works in a project can start its workflows on a runner. The run works with the workflows and agents as they were
+  at that moment.
+- For each run the runner gets a token that is valid for a minute and has to be renewed. It has the rights of the user who
+  started the run, in this one project, without deleting anything, moving a work item to Done or marking a milestone as
+  reached. When the user loses the project, or the runner is blocked, the token ends at once.
+- What the agents ask is saved. Only the user who started the run can answer, and nobody answers for them.
+- When a runner vanishes, another one goes on with the run after a minute. After three times it has failed, with the
+  problem `lost`.
+- Whoever started a run can pause, resume and cancel it; who leads the project can pause and cancel it.
+
+**Set one up**
+
+1. Create the runner as an administrator (`POST /api/v1/runners`) and keep its key.
+2. Write the config of the agent with your model to `runner-data/agent/.persuader.conf.json`, as for persuader itself.
+   A `models.json` can lie beside it. The model and its costs are yours, not those of the users.
+3. Write `runner.env`, which only you should be able to read:
+   ```
+   PERSUADER_RUNNER_SERVER=https://persuader.example.com
+   PERSUADER_RUNNER_KEY=runner_...
+   ANTHROPIC_API_KEY=...
+   ```
+4. Start it: `docker compose -f compose.runner.yaml up -d --build`. Without Docker, run `persuader-runner` from the
+   release in a folder with that file as `.env`; the agent `persuader` lies beside it.
+
+| Option | |
+|---|---|
+| `--server`, `PERSUADER_RUNNER_SERVER` | address of the server, with `https://` unless it is on the same computer |
+| `PERSUADER_RUNNER_KEY` | the key; only from the environment or `.env` |
+| `--data-dir`, `PERSUADER_RUNNER_DATA_DIR` | folder of the runner, `runner-data` by default |
+| `--persuader`, `PERSUADER_RUNNER_AGENT` | the agent, if it does not lie beside the runner |
+| `--parallel`, `PERSUADER_RUNNER_PARALLEL` | runs at the same time, 4 by default |
+| `--models`, `PERSUADER_RUNNER_MODELS` | models that agents may choose; all others are replaced by that of the config |
+| `--max-cost`, `PERSUADER_RUNNER_MAX_COST` | US dollars at which a run stops, counted after each step and only for models with known prices |
+| `--fetch`, `PERSUADER_RUNNER_FETCH` | lets agents read web pages after a question; they then reach the network of the runner, too |
+
+**What agents can reach.** Whoever starts a run does not operate the runner, so their yes must not open its computer.
+Reading and changing files, commands, notes and web pages are therefore missing, whatever the config allows. Of the MCP
+servers only those run that `runner-data/agent/mcp-servers.json` lists exactly as the workflow defines them:
+
+```json
+[{ "name": "tickets", "url": "https://tickets.example.com/mcp", "token_env": "TICKETS_TOKEN" }]
+```
+
+Such a server works with your access for everybody whose project may use the runner. Every call of an MCP tool, also of the
+project, asks the user who has started the run. After 24 hours without an answer the run stops.
+
+A run that cannot go on has a `problem`: `lost` (three runners vanished with it), `rights` (the user may not work in the
+project any more), `cost`, `unanswered`, or a text.
+
+| Request of a user | |
+|---|---|
+| `GET`, `POST /api/v1/runners`, `PUT`, `DELETE .../<id>` | administrators only; `name`, `blocked` and `projects` (ids). The answer to `POST` has the `key` |
+| `POST /api/v1/runners/<id>/key` | a new `key`; the old one ends |
+| `GET /api/v1/projects/<id>/workflows` | also has the `runners` of the project and whether they are `online` |
+| `POST /api/v1/workflows/<id>/runs` | starts a run on a runner, with the `version` the user has seen and the `task` |
+| `POST /api/v1/runs/<id>/pause`, `/resume`, `/cancel` | |
+| `GET /api/v1/questions`, `POST .../<id>/answer` | open questions to the user; an answer has the `option` of a permission, or `approved` and `note` |
+
+| Request of a runner | |
+|---|---|
+| `POST /api/v1/runner/claim` | with its key as `Authorization: Bearer` and its `version`: the next run with its token, or `null` |
+| `PUT /api/v1/runner/run` | with the token of the run, as all below: the whole run as the runner knows it |
+| `POST /api/v1/runner/run/renew` | extends the token; the answer has what the user wants (`run`, `pause`, `cancel`) and new `answers` |
+| `POST /api/v1/runner/run/release` | gives the run back, with a `problem` if it cannot go on |
+| `POST /api/v1/runner/run/questions`, `DELETE .../<id>` | asks the user, and removes a question once its answer has arrived |
 
 ## Portfolios, programmes and projects after PM²
 

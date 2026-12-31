@@ -4,12 +4,12 @@ use super::proof::{self, Expected};
 use crate::{
     App,
     error::ApiError,
-    store::{Role, SessionKind, State, User},
+    store::{RUN_TOKEN, Role, Scope, SessionKind, State, User},
 };
 use anyhow::Result;
 use axum::{
-    extract::FromRequestParts,
-    http::{HeaderMap, HeaderValue, header, request::Parts},
+    extract::{FromRequestParts, MatchedPath},
+    http::{HeaderMap, HeaderValue, Method, header, request::Parts},
 };
 use chrono::Utc;
 use uuid::Uuid;
@@ -20,10 +20,31 @@ pub const LOGIN_COOKIE: &str = "persuader_login";
 /// server first, which allows it to nobody. So they cannot act with the cookie of the user.
 pub const REQUEST_HEADER: &str = "x-persuader-request";
 
+/// What the token of a run may ask for, besides the requests of runners. All of it ends at `open_project`, which knows
+/// the scope. Nothing here deletes.
+const RUN_REQUESTS: [(Method, &str); 14] = [
+    (Method::GET, "/api/v1/projects/{id}"),
+    (Method::POST, "/api/v1/projects/{id}/boards"),
+    (Method::POST, "/api/v1/projects/{id}/milestones"),
+    (Method::PUT, "/api/v1/milestones/{id}"),
+    (Method::GET, "/api/v1/boards/{id}"),
+    (Method::POST, "/api/v1/boards/{id}/items"),
+    (Method::PUT, "/api/v1/boards/{id}/items/{number}"),
+    (Method::POST, "/api/v1/boards/{id}/items/{number}/move"),
+    (Method::GET, "/api/v1/boards/{id}/items/{number}/comments"),
+    (Method::POST, "/api/v1/boards/{id}/items/{number}/comments"),
+    (Method::GET, "/api/v1/boards/{id}/items/{number}/attachments"),
+    (Method::POST, "/api/v1/boards/{id}/items/{number}/attachments"),
+    (Method::GET, "/api/v1/boards/{id}/items/{number}/attachments/{file}"),
+    (Method::GET, "/api/v1/boards/{id}/items/{number}/attachments/{file}/text"),
+];
+
 /// Somebody who is signed in, whether active or not.
 pub struct Caller {
     pub user: User,
     pub session: Uuid,
+    /// Set when a runner acts for the user, who then has their rights in one project only.
+    pub scope: Option<Scope>,
 }
 
 impl Caller {
@@ -36,17 +57,47 @@ impl Caller {
 
     async fn find(app: &App, token: &str, kind: SessionKind) -> Result<Option<Self>> {
         let found = app.store.session_user(token, kind).await?;
-        Ok(found.map(|(session, user)| Self { user, session }))
+        Ok(found.map(|(session, user)| Self { user, session, scope: None }))
     }
+
+    /// With the token of a run, which a runner has.
+    async fn of_run(app: &App, parts: &Parts, scheme: &str, token: &str) -> Result<Self, ApiError> {
+        let (user, scope) = run_user(app, scheme, token).await?;
+        let path = parts.extensions.get::<MatchedPath>().map(MatchedPath::as_str);
+        if !RUN_REQUESTS.iter().any(|(method, known)| *method == parts.method && Some(*known) == path) {
+            return Err(ApiError::Forbidden);
+        }
+        Ok(Self { user, session: scope.run, scope: Some(scope) })
+    }
+
+    /// Whether a person decides, not an agent on a runner.
+    pub fn is_person(&self) -> bool {
+        self.scope.is_none()
+    }
+}
+
+pub async fn run_user(app: &App, scheme: &str, token: &str) -> Result<(User, Scope), ApiError> {
+    if scheme != "Bearer" {
+        return Err(ApiError::SignInRequired);
+    }
+    let (scope, user) = app.store.run_of(token).await?.ok_or(ApiError::SignInRequired)?;
+    Ok((user, scope))
+}
+
+/// Scheme and token of a request.
+pub fn authorization(headers: &HeaderMap) -> Option<(&str, &str)> {
+    headers.get(header::AUTHORIZATION)?.to_str().ok()?.split_once(' ')
 }
 
 impl FromRequestParts<App> for Caller {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, ApiError> {
-        if let Some(value) = parts.headers.get(header::AUTHORIZATION) {
-            let value = value.to_str().ok().and_then(|value| value.split_once(' '));
-            let (scheme, token) = value.ok_or(ApiError::SignInRequired)?;
+        if parts.headers.contains_key(header::AUTHORIZATION) {
+            let (scheme, token) = authorization(&parts.headers).ok_or(ApiError::SignInRequired)?;
+            if token.starts_with(RUN_TOKEN) {
+                return Self::of_run(app, parts, scheme, token).await;
+            }
             check_key(app, parts, scheme, token)?;
             return Self::find(app, token, SessionKind::Device).await?.ok_or(ApiError::SignInRequired);
         }

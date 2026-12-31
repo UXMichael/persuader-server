@@ -322,6 +322,9 @@ impl OpenProject {
 }
 
 pub async fn open_project(app: &App, caller: &Caller, id: Uuid) -> ApiResult<OpenProject> {
+    if caller.scope.is_some_and(|scope| scope.project != id) {
+        return Err(ApiError::NotFound);
+    }
     let project = app.store.project(id).await?.ok_or(ApiError::NotFound)?;
     OpenProject::new(&Rights::of(app, caller).await?, project).ok_or(ApiError::NotFound)
 }
@@ -856,6 +859,7 @@ async fn create_item(
     Json(new): Json<NewItem>,
 ) -> ApiResult<(StatusCode, Json<CreatedItem>)> {
     let (board, open) = work_board(&app, &caller, id).await?;
+    allowed(caller.is_person() || new.lane != Lane::Done)?;
     let draft = check_item(&app, &open, new.draft, None).await?;
     let input = async || {
         let items = app.store.items(id).await?;
@@ -913,6 +917,8 @@ async fn move_item(
     let (board, open) = work_board(&app, &caller, id).await?;
     let items = app.store.items(id).await?;
     let item = items.iter().find(|item| item.number == number).ok_or(ApiError::NotFound)?;
+    // Only people say that something is done.
+    allowed(caller.is_person() || to.lane != Lane::Done)?;
     // Another place in the same lane is nothing to check.
     if item.lane != to.lane {
         let input = async || {

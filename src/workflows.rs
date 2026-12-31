@@ -1,7 +1,8 @@
 //! Workflows of agents: drawn by the people of a project, run by the tools of each of them.
 //!
 //! Whoever works in a project may see, change and start all of its workflows; those above it only look. The server
-//! runs nothing. A tool that does sends what happened, and only the user who started a run writes to it.
+//! runs nothing. A tool that does sends what happened, and only the user who started a run writes to it. A run can
+//! also belong to a runner, see `runners.rs`.
 
 use crate::{
     App,
@@ -9,7 +10,8 @@ use crate::{
     error::{ApiError, ApiResult, Issue},
     profiles::check_names,
     projects::{Created, OpenProject, allowed, created, invalid, open_project},
-    store::{Named, Run, RunDraft, SavedWorkflow, WorkflowAgent, WorkflowVersion},
+    runners,
+    store::{Named, Run, RunDraft, Runner, SavedWorkflow, WorkflowAgent, WorkflowVersion},
 };
 use axum::{
     Json, Router,
@@ -23,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// Results of agents can be long.
-const MAX_RUN: usize = 16 << 20;
+pub const MAX_RUN: usize = 16 << 20;
 
 pub fn router() -> Router<App> {
     Router::new()
@@ -33,7 +35,7 @@ pub fn router() -> Router<App> {
         .route("/api/v1/workflows/{id}", get(workflow).put(update_workflow).delete(delete_workflow))
         .route("/api/v1/workflows/{id}/versions", get(versions))
         .route("/api/v1/workflows/{id}/versions/{version}", get(version))
-        .route("/api/v1/workflows/{id}/runs", get(runs))
+        .route("/api/v1/workflows/{id}/runs", get(runs).post(runners::start))
         .route(
             "/api/v1/runs/{id}",
             get(run).put(save_run).delete(delete_run).layer(DefaultBodyLimit::max(MAX_RUN)),
@@ -41,13 +43,13 @@ pub fn router() -> Router<App> {
 }
 
 /// A workflow in a project that the caller may see.
-async fn open_workflow(app: &App, caller: &Caller, id: Uuid) -> ApiResult<(SavedWorkflow, OpenProject)> {
+pub async fn open_workflow(app: &App, caller: &Caller, id: Uuid) -> ApiResult<(SavedWorkflow, OpenProject)> {
     let workflow = app.store.workflow(id).await?.ok_or(ApiError::NotFound)?;
     let open = open_project(app, caller, workflow.project_id).await?;
     Ok((workflow, open))
 }
 
-async fn work_workflow(app: &App, caller: &Caller, id: Uuid) -> ApiResult<(SavedWorkflow, OpenProject)> {
+pub async fn work_workflow(app: &App, caller: &Caller, id: Uuid) -> ApiResult<(SavedWorkflow, OpenProject)> {
     let found = open_workflow(app, caller, id).await?;
     allowed(found.1.work)?;
     Ok(found)
@@ -64,6 +66,8 @@ struct Workflows {
     work: bool,
     /// This server knows [`persuader_workflows::ProjectAccess`]; clients do not offer it without the key.
     project_access: bool,
+    /// Those that may run the workflows of the project; clients of older servers find no key.
+    runners: Vec<Runner>,
     agents: Vec<WorkflowAgent>,
     workflows: Vec<SavedWorkflow>,
 }
@@ -77,6 +81,7 @@ async fn workflows(
     Ok(Json(Workflows {
         agents: app.store.workflow_agents(id).await?,
         workflows: app.store.workflows(id).await?,
+        runners: app.store.project_runners(id).await?,
         project: Named { id, name: open.project.name },
         work: open.work,
         project_access: true,
@@ -84,7 +89,7 @@ async fn workflows(
 }
 
 /// In English: clients check with the same rules before they send, so people hardly ever see them.
-fn issues(problems: Vec<Problem>) -> impl Iterator<Item = Issue> {
+pub fn issues(problems: Vec<Problem>) -> impl Iterator<Item = Issue> {
     problems.into_iter().map(|Problem { at, code, about }| {
         let about = if about.is_empty() { about } else { format!(" ({about})") };
         Issue { path: format!("definition/{at}"), message: format!("{}{about}", code.message()) }
@@ -329,6 +334,14 @@ async fn save_run(
     Json(draft): Json<RunDraft>,
 ) -> ApiResult<StatusCode> {
     work_workflow(&app, &caller, draft.workflow_id).await?;
+    // Only the runner writes to it.
+    allowed(!app.store.is_job(id).await?)?;
+    check_run(&app, &draft).await?;
+    app.store.save_run(id, caller.user.id, &draft).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn check_run(app: &App, draft: &RunDraft) -> ApiResult<()> {
     let mut found: Vec<_> = issues(check_records(&draft.records)).collect();
     if draft.task.chars().count() > MAX_TEXT {
         found.push(Issue { path: "task".into(), message: "The text is too long.".into() });
@@ -336,9 +349,7 @@ async fn save_run(
     if app.store.workflow_version(draft.workflow_id, draft.workflow_version).await?.is_none() {
         found.push(Issue { path: "workflow_version".into(), message: "There is no such version.".into() });
     }
-    invalid(found)?;
-    app.store.save_run(id, caller.user.id, &draft).await?;
-    Ok(StatusCode::NO_CONTENT)
+    invalid(found)
 }
 
 /// Whoever started it, or a lead of the project.

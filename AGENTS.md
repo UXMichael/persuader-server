@@ -35,6 +35,7 @@ src/                  the server (axum)
   pm2.rs              PM²: roles and their rights, statuses, phase gates, documents; no database
   milestones.rs       requests for the milestones of projects
   workflows.rs        workflows of agents, their versions and runs; the server runs nothing
+  runners.rs          programs that work off runs: their keys, the queue, questions to the user (store/runners.rs)
   units.rs            requests for portfolios, programmes, roles, steps, documents and decisions
   db/                 one interface to PostgreSQL, MariaDB, SQL Server and Oracle; migrate.rs applies migrations/
   backup.rs           saves the database to a file and reads it back, also into another kind of database
@@ -55,6 +56,9 @@ crates/persuader-runs/
                       agent, pictures.rs attachments it can look at, places.rs and worktrees.rs Git worktrees, run.rs a run and
                       its file, store.rs all runs on a computer, source.rs requests to the server. What a program has of its
                       own comes through `Surroundings`
+crates/persuader-runner/
+                      the program `persuader-runner`: takes runs from a server and works them off with persuader-runs; job.rs
+                      one run from the claim to the end, home.rs what its agents can reach, server.rs requests
 crates/persuader-workflows/
                       the format of agents, workflows and runs with its checks: `faults` (cannot be saved) and `gaps` (cannot
                       run yet); the workbench runs workflows with it
@@ -63,6 +67,7 @@ web/                  React interface for browser and desktop app; api.ts has al
                       kinds.tsx the color and icon of each kind of thing.
                       Portfolios, projects, teams and boards are pages of workbench/packages/projects
 docker/keycloak/      test realm, imported by compose.yaml
+docker/runner/        image of the runner; agent.ref is the commit of persuader that goes with it, also in releases
 docker/caddy/         HTTPS and a public address for tests, used by compose.public.yaml
 core/                 submodule persuader: config schema, crates/persuader-config, persuader-extensions and
                       persuader-knowledge (LanceDB)
@@ -124,6 +129,15 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   step, with a token of its own. The token of the server never goes there. There is no tool to delete, and "Done" and
   "reached" stay with the user. Removing a worktree never loses uncommitted work without the token of the state the user
   has seen.
+- A run on a runner belongs to it only while it is leased. Whatever changes its row in `workflow_jobs` locks that row first
+  (`lock` in `src/store/runners.rs`), and each claim makes a new token, so a runner that has lost the run cannot write.
+- The token of a run has the rights of its user in one project, and opens only `RUN_REQUESTS` in `src/auth/session.rs`. Add
+  nothing there that deletes, answers questions or reaches beyond the project. What only people decide asks
+  `Caller::is_person`.
+- Whoever starts a run on a runner does not operate it. What reaches its computer is missing for the agent, never only
+  asked (`NEVER` and `SWITCHES` in `crates/persuader-runner/src/home.rs`). When `docker/runner/agent.ref` moves, compare
+  the tools and options of persuader with them. The runner keeps nothing that the server does not have.
+- No prompt may begin with `/`: the agent would run it as its command, without a question (`prompt` in `engine.rs`).
 - What a run has done is kept in the format of `persuader-workflows`, never in that of adk-graph, which stays pinned.
 - The workbench pins all crates of this repository at one commit.
 - Attachments can be long: agents get them in pieces, pictures made smaller. Never put the whole of one into a prompt.

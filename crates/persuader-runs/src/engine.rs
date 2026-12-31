@@ -12,7 +12,7 @@ use crate::lock;
 use adk_graph::{DeferredNodeConfig, END, ExecutionConfig, NodeOutput, START, State, StateGraph};
 use anyhow::{Context, Result, anyhow};
 use persuader_workflows::{
-    Agent, Decider, INPUT, Line, Outcome, Record, RecordState, RunState, Step, StepKind, Workflow,
+    Agent, Decider, INPUT, Line, McpServer, Outcome, Record, RecordState, RunState, Step, StepKind, Workflow,
     contains_itself, fill, placeholders, shorten,
 };
 use serde::{Deserialize, Serialize};
@@ -63,6 +63,13 @@ impl Plan {
             };
             workflow = self.workflow(inner).ok()?;
         }
+    }
+
+    /// The MCP servers with the names of the agents that use them.
+    pub fn servers(&self) -> impl Iterator<Item = (&str, &McpServer)> {
+        self.agents
+            .values()
+            .flat_map(|agent| agent.definition.servers.iter().map(|server| (agent.name.as_str(), server)))
     }
 
     /// Why it cannot run, in words. Whoever starts it has seen the gaps in the drawing already.
@@ -559,7 +566,10 @@ impl Walk {
         let others: Vec<Item> =
             items.iter().filter(|item| !named.contains(item.from.as_str())).cloned().collect();
         let mut parts = Vec::new();
-        if !role.is_empty() {
+        if role.starts_with('/') {
+            // The agent would run it as one of its commands, without asking. The workflow may come from others.
+            parts.push(format!("# Role\n\n{role}"));
+        } else if !role.is_empty() {
             parts.push(role.to_owned());
         }
         let task = self.fill(task);

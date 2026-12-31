@@ -1,6 +1,6 @@
 [package]
 name = "persuader-server"
-version = "0.24.0"
+version = "0.26.0"
 edition = "2024"
 # Required by LanceDB in persuader-knowledge.
 rust-version = "1.95"
@@ -78,9 +78,9 @@ tower = { version = "0.5", features = ["util"] }
 wat = "1"
 
 [workspace]
-members = ["crates/persuader-agent", "crates/persuader-client", "crates/persuader-package", "crates/persuader-runs", "crates/persuader-workflows", "desktop"]
+members = ["crates/persuader-agent", "crates/persuader-client", "crates/persuader-package", "crates/persuader-runner", "crates/persuader-runs", "crates/persuader-workflows", "desktop"]
 # `cargo build` in the root builds the server alone, without the libraries that Tauri needs.
-default-members = [".", "crates/persuader-agent", "crates/persuader-client", "crates/persuader-package", "crates/persuader-runs", "crates/persuader-workflows"]
+default-members = [".", "crates/persuader-agent", "crates/persuader-client", "crates/persuader-package", "crates/persuader-runner", "crates/persuader-runs", "crates/persuader-workflows"]
 # Git submodules with workspaces and lockfiles of their own.
 exclude = ["core", "workbench"]
 resolver = "3"
