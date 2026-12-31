@@ -1,6 +1,6 @@
 // How each kind of thing looks, see also `MARKS` of @uxmichael/persuader-projects. The same color, icon and shape stand
 // for a kind in the navigation, on pages and in lists, and in persuader-workbench. Red, amber and green are for states.
-import { BookIcon, ChipIcon, Icon, PersonIcon, PlugIcon, ProfileIcon, PuzzleIcon, type KindMark } from "@uxmichael/glut";
+import { BookIcon, ChipIcon, Icon, PersonIcon, PlayIcon, PlugIcon, ProfileIcon, PuzzleIcon, type KindMark } from "@uxmichael/glut";
 import { MARKS } from "@uxmichael/persuader-projects";
 
 const KeyIcon = () => (
@@ -19,5 +19,6 @@ export const LOOKS = {
   extension: { accent: "slate", icon: <PuzzleIcon /> },
   plugin: { accent: "slate", icon: <PlugIcon /> },
   provider: { accent: "slate", icon: <KeyIcon /> },
+  runner: { accent: "slate", icon: <PlayIcon /> },
   server: { accent: "slate", icon: <ChipIcon /> },
 } satisfies Record<string, KindMark>;

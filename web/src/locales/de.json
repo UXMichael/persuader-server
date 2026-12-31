@@ -20,7 +20,9 @@
     "plugins": "Plugins",
     "providers": "Anmeldung",
     "system": "System",
-    "account": "Konto"
+    "account": "Konto",
+    "runs": "Abläufe",
+    "runners": "Runner"
   },
   "role": {
     "user": "Nutzer",
@@ -513,5 +515,42 @@
       "closed": "Der Installer läuft nicht mehr. Starte „persuader-server setup“ neu.",
       "internal": "Das hat nicht geklappt. Einzelheiten stehen im Terminal."
     }
+  },
+  "runs": {
+    "title": "Agenten-Abläufe",
+    "subtitle": "Abläufe aller deiner Projekte auf dem Server starten, verfolgen und ihre Fragen beantworten."
+  },
+  "runners": {
+    "title": "Runner",
+    "subtitle": "Programme auf eigenen Rechnern, die Agenten-Abläufe ausführen, auch wenn niemand die App offen hat.",
+    "new": "Neuer Runner",
+    "none": "Es gibt noch keinen Runner",
+    "noneHint": "Lege einen an und gib ihm Projekte. Danach bekommst du den Schlüssel, mit dem er sich hier meldet.",
+    "online": "Bereit",
+    "offline": "Nicht erreichbar",
+    "blocked": "Gesperrt",
+    "seen": "Zuletzt gesehen: {{date}}",
+    "neverSeen": "Hat sich noch nie gemeldet",
+    "noProjects": "Für kein Projekt freigegeben",
+    "edit": "Bearbeiten",
+    "block": "Sperren",
+    "unblock": "Entsperren",
+    "delete": "Löschen",
+    "newKey": "Neuer Schlüssel",
+    "keyQuestion": "Neuen Schlüssel für „{{name}}“ erzeugen?",
+    "keyNote": "Der bisherige gilt dann sofort nicht mehr. Der Runner arbeitet erst weiter, wenn er den neuen hat.",
+    "deleteQuestion": "Den Runner „{{name}}“ löschen?",
+    "deleteNote": "Seine Läufe übernimmt ein anderer Runner des Projekts, falls es einen gibt.",
+    "key": "Schlüssel für „{{name}}“",
+    "keyHint": "Speichere das als runner.env auf dem Rechner des Runners. Den Schlüssel siehst du nur dieses eine Mal. Wer ihn hat, bekommt die Läufe der freigegebenen Projekte.",
+    "copy": "Kopieren",
+    "copied": "Kopiert",
+    "copyFailed": "Nicht kopiert",
+    "keySaved": "Ich habe ihn gespeichert",
+    "name": "Name",
+    "nameHint": "Nutzer sehen ihn, wenn sie einen Ablauf starten.",
+    "projects": "Projekte",
+    "projectsHint": "Wer in diesen Projekten mitarbeitet, darf Abläufe auf dem Runner starten. Das kostet dessen Rechenzeit und Modellguthaben.",
+    "noneToChoose": "Es gibt noch keine Projekte."
   }
 }

@@ -29,6 +29,8 @@ import { ExtensionsPage } from "./pages/ExtensionsPage";
 import { KnowledgePage } from "./pages/KnowledgePage";
 import { LoginPage } from "./pages/LoginPage";
 import { PluginsPage } from "./pages/PluginsPage";
+import { RunnersPage } from "./pages/RunnersPage";
+import { RunsOverview } from "./pages/RunsOverview";
 import { ProfilesPage } from "./pages/ProfilesPage";
 import { ProjectKnowledge } from "./pages/ProjectKnowledge";
 import { ProvidersPage } from "./pages/ProvidersPage";
@@ -167,12 +169,14 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
     { value: "portfolios", label: t("nav.portfolios"), kind: LOOKS.portfolio, group: "work" },
     { value: "projects", label: t("nav.projects"), kind: LOOKS.project, group: "work" },
     { value: "teams", label: t("nav.teams"), kind: LOOKS.team, group: "work" },
+    { value: "runs", label: t("nav.runs"), kind: LOOKS.workflow, group: "work" },
     { value: "knowledge", label: t("nav.knowledge"), kind: LOOKS.knowledge, group: "tools" },
     { value: "extensions", label: t("nav.extensions"), kind: LOOKS.extension, group: "tools" },
     ...(isAdmin
       ? [
           { value: "users", label: t("nav.users"), kind: LOOKS.person, group: "admin" },
           { value: "plugins", label: t("nav.plugins"), kind: LOOKS.plugin, group: "admin" },
+          { value: "runners", label: t("nav.runners"), kind: LOOKS.runner, group: "admin" },
           { value: "providers", label: t("nav.providers"), kind: LOOKS.provider, group: "admin" },
           { value: "system", label: t("nav.system"), kind: LOOKS.server, group: "admin" },
         ]
@@ -191,12 +195,14 @@ function SignedIn({ info, me, onReload, onLeave, onLeaveServer }: SignedInProps)
         </ProjectsProvider>
       );
     }
+    if (area === "runs") return <RunsOverview context={projects} />;
     if (area === "account") return <AccountPage me={me} providers={info.providers} />;
     if (area === "knowledge") {
       return id ? <TopicPage key={id} topicKey={id} isAdmin={isAdmin} /> : <KnowledgePage isAdmin={isAdmin} />;
     }
     if (area === "extensions") return <ExtensionsPage isAdmin={isAdmin} />;
     if (area === "plugins" && isAdmin) return <PluginsPage />;
+    if (area === "runners" && isAdmin) return <RunnersPage />;
     if (area === "providers" && isAdmin) return <ProvidersPage />;
     if (area === "system" && isAdmin) return <SystemPage />;
     if (area === "users" && isAdmin) {

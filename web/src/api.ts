@@ -168,6 +168,18 @@ export interface ExtensionFile {
   content: string;
 }
 
+/** A program that runs workflows for the users of projects. */
+export interface Runner extends Named {
+  online: boolean;
+  blocked: boolean;
+  /** "" before it has signed in. */
+  version: string;
+  created_at: string;
+  seen_at: string | null;
+  /** The ids of those whose workflows it runs. */
+  projects: string[];
+}
+
 /** Checks what users save, on the server. */
 export interface Plugin {
   name: string;
@@ -319,6 +331,17 @@ export const replacePlugin = (name: string, version: number, component: string) 
 export const updatePlugin = (name: string, version: number, active: boolean, settings: object) =>
   call<Plugin>("PUT", pluginPath(name), { version, active, settings });
 export const deletePlugin = (name: string) => call<null>("DELETE", pluginPath(name));
+
+/** For administrators: the runners, and all projects that they can be released for. */
+export const listRunners = () => call<{ runners: Runner[]; projects: Named[] }>("GET", `${v1}/runners`);
+/** Nobody can see the key again. */
+export const createRunner = (name: string, projects: string[]) =>
+  call<{ id: string; key: string }>("POST", `${v1}/runners`, { name, projects });
+export const updateRunner = ({ id, name, blocked, projects }: Pick<Runner, "id" | "name" | "blocked" | "projects">) =>
+  call<null>("PUT", `${v1}/runners/${id}`, { name, blocked, projects });
+export const deleteRunner = (id: string) => call<null>("DELETE", `${v1}/runners/${id}`);
+/** The old one ends. */
+export const newRunnerKey = (id: string) => call<{ key: string }>("POST", `${v1}/runners/${id}/key`);
 
 /** Only what a choice needs; the pages for teams have their own calls. */
 export const listTeams = () => call<Named[]>("GET", `${v1}/teams`);

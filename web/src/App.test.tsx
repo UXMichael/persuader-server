@@ -520,3 +520,51 @@ test("the link of the setup makes the signed-in account the administrator, once 
   expect(fake.calls).toContainEqual(["POST /api/v1/me/admin", { token: "token" }]);
   expect(sessionStorage.getItem("admin-claim")).toBeNull();
 });
+
+test("an administrator creates a runner, sees its key once and blocks it", async () => {
+  const PROJECTS = [{ id: "x1", name: "Portal" }, { id: "x2", name: "Intranet" }];
+  const runner = { id: "r1", name: "office", online: false, blocked: false, version: "", created_at: DATE, seen_at: null, projects: ["x1"] };
+  let runners: (typeof runner)[] = [];
+  fake.routes["GET /api/v1/runners"] = () => ({ body: { runners, projects: PROJECTS } });
+  fake.routes["POST /api/v1/runners"] = () => {
+    runners = [runner];
+    return { status: 201, body: { id: "r1", key: "runner_secret" } };
+  };
+  fake.routes["PUT /api/v1/runners/r1"] = (sent) => {
+    runners = [{ ...runner, ...(sent as object) }];
+    return { status: 204 };
+  };
+  window.history.replaceState(null, "", "/runners");
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "New runner" }));
+  await user.type(await screen.findByLabelText("Name"), "office");
+  await user.click(screen.getByLabelText("Portal"));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect((await screen.findByLabelText("runner.env")).textContent).toContain("PERSUADER_RUNNER_KEY=runner_secret");
+  expect(fake.calls).toContainEqual(["POST /api/v1/runners", { name: "office", projects: ["x1"] }]);
+  const entry = within(await screen.findByRole("listitem", { name: "office" }));
+  expect(entry.getByText("Portal · Has never signed in")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "I have saved it" }));
+  expect(screen.queryByText(/runner_secret/)).toBeNull();
+  await user.click(entry.getByRole("button", { name: "Block: office" }));
+  expect(await entry.findByText("Blocked")).toBeTruthy();
+  expect(fake.calls).toContainEqual(["PUT /api/v1/runners/r1", { name: "office", blocked: true, projects: ["x1"] }]);
+});
+
+test("the questions of workflows are answered in the browser", async () => {
+  fake.routes["GET /api/v1/projects"] = () => ({ body: [] });
+  fake.routes["GET /api/v1/questions"] = () => ({
+    body: [
+      {
+        id: "q1", run_id: "s1", workflow_id: "w1", workflow: "Plan", project_id: "x1", project: "Portal",
+        step: "a", round: 1, asked_at: DATE, kind: "approval", question: { name: "Check", message: "Fine?" },
+      },
+    ],
+  });
+  fake.routes["POST /api/v1/questions/q1/answer"] = () => ({ status: 204 });
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Workflows" }));
+  await user.click(await screen.findByRole("button", { name: "Approve" }));
+  const answer = ["POST /api/v1/questions/q1/answer", { approved: true, note: "" }];
+  await waitFor(() => expect(fake.calls).toContainEqual(answer));
+});

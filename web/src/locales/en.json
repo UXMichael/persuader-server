@@ -20,7 +20,9 @@
     "plugins": "Plugins",
     "providers": "Sign-in",
     "system": "System",
-    "account": "Account"
+    "account": "Account",
+    "runs": "Workflows",
+    "runners": "Runners"
   },
   "role": {
     "user": "User",
@@ -513,5 +515,42 @@
       "closed": "The installer is not running any more. Start “persuader-server setup” again.",
       "internal": "That did not work. The terminal has the details."
     }
+  },
+  "runs": {
+    "title": "Agent workflows",
+    "subtitle": "Start the workflows of all your projects on the server, follow them and answer their questions."
+  },
+  "runners": {
+    "title": "Runners",
+    "subtitle": "Programs on computers of their own that run workflows of agents, also while nobody has the app open.",
+    "new": "New runner",
+    "none": "There are no runners yet",
+    "noneHint": "Create one and give it projects. Then you get the key with which it signs in here.",
+    "online": "Ready",
+    "offline": "Cannot be reached",
+    "blocked": "Blocked",
+    "seen": "Last seen: {{date}}",
+    "neverSeen": "Has never signed in",
+    "noProjects": "Released for no project",
+    "edit": "Edit",
+    "block": "Block",
+    "unblock": "Unblock",
+    "delete": "Delete",
+    "newKey": "New key",
+    "keyQuestion": "Create a new key for “{{name}}”?",
+    "keyNote": "The old one ends at once. The runner goes on only when it has the new one.",
+    "deleteQuestion": "Delete the runner “{{name}}”?",
+    "deleteNote": "Another runner of the project takes over its runs, if there is one.",
+    "key": "Key for “{{name}}”",
+    "keyHint": "Save this as runner.env on the computer of the runner. You see the key only this once. Whoever has it gets the runs of the released projects.",
+    "copy": "Copy",
+    "copied": "Copied",
+    "copyFailed": "Not copied",
+    "keySaved": "I have saved it",
+    "name": "Name",
+    "nameHint": "Users see it when they start a workflow.",
+    "projects": "Projects",
+    "projectsHint": "Whoever works in these projects may start workflows on the runner. This costs its computing time and model credit.",
+    "noneToChoose": "There are no projects yet."
   }
 }
