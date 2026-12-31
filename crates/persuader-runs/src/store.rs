@@ -174,12 +174,6 @@ fn fingerprint(server: &McpServer) -> String {
     serde_json::to_string(server).unwrap_or_default()
 }
 
-fn servers_of(plan: &Plan) -> impl Iterator<Item = (&str, &McpServer)> {
-    plan.agents
-        .values()
-        .flat_map(|agent| agent.definition.servers.iter().map(|server| (agent.name.as_str(), server)))
-}
-
 fn load_allowed(file: &Path) -> Result<BTreeSet<String>> {
     match fs::read_to_string(file) {
         Ok(text) => serde_json::from_str(&text).with_context(|| format!("{} is damaged", file.display())),
@@ -193,7 +187,7 @@ fn check_allowed(file: &Path, plan: &Plan, now: &[McpServer]) -> Result<()> {
     let mut allowed = load_allowed(file)?;
     let before = allowed.len();
     let now: BTreeSet<String> = now.iter().map(fingerprint).collect();
-    for (agent, server) in servers_of(plan) {
+    for (agent, server) in plan.servers() {
         let print = fingerprint(server);
         if !allowed.contains(&print) {
             ensure!(
@@ -242,7 +236,8 @@ fn prepared(
     is_set: impl Fn(&str) -> bool,
 ) -> Prepared {
     let mut seen = HashSet::new();
-    let mut servers: Vec<WantedServer> = servers_of(plan)
+    let mut servers: Vec<WantedServer> = plan
+        .servers()
         .filter(|(_, server)| seen.insert(fingerprint(server)))
         .map(|(agent, server)| {
             let names = match &server.transport {

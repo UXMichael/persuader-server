@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use persuader_workflows::{Agent, PROJECT_SERVER, ProjectAccess, Workflow};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use std::collections::HashMap;
 use url::Url;
 use uuid::Uuid;
@@ -117,6 +118,12 @@ pub async fn fetch(server: &Url, send: &Send, workflow: Uuid) -> Result<Fetched>
         get(server, send, format!("/api/v1/projects/{}/workflows", found.project.id)).await?;
     let (plan, version) = plan(all, workflow)?;
     Ok(Fetched { plan, version, project: found.project.id })
+}
+
+/// The workflow `root` with all it uses, as the server gives it to a runner: the `agents` and `workflows` of a project.
+pub fn plan_of(all: Value, root: Uuid) -> Result<Plan> {
+    let all = serde_json::from_value(all).context("the server sent something this version does not know")?;
+    Ok(plan(all, root)?.0)
 }
 
 pub(crate) fn plan(all: InProject, root: Uuid) -> Result<(Plan, i64)> {

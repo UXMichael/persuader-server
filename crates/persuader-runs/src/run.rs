@@ -134,6 +134,11 @@ pub struct Activity {
 }
 
 impl Activity {
+    /// Its questions to the user, [`AgentEvent::Permission`].
+    pub fn permissions(&self) -> &[AgentEvent] {
+        &self.permissions
+    }
+
     pub(crate) fn hear(&mut self, event: &AgentEvent) {
         match event {
             AgentEvent::Update { update } => match update["sessionUpdate"].as_str() {

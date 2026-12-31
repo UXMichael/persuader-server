@@ -343,8 +343,9 @@ runs workflows on the computer of a tool; the server itself runs nothing.
 
 ### Runners
 
-A runner is a program on a computer of its own that asks the server for runs and works them off. The server has the
-interface for it; **the program itself does not exist yet**.
+A runner is a program on a computer of its own that asks the server for runs and works them off. So far it runs workflows
+whose agents need no files: they work with the project on the server, and each run has an empty folder that is deleted
+afterwards. The pages for runners are not there yet, only the requests below.
 
 - Only administrators create a runner, and release it for single projects. Its key is shown once. Whoever has it gets the
   runs of these projects, so keep it like a password: it is not bound to a device key, and works also with
@@ -358,6 +359,45 @@ interface for it; **the program itself does not exist yet**.
 - When a runner vanishes, another one goes on with the run after a minute. After three times it has failed, with the
   problem `lost`.
 - Whoever started a run can pause, resume and cancel it; who leads the project can pause and cancel it.
+
+**Set one up**
+
+1. Create the runner as an administrator (`POST /api/v1/runners`) and keep its key.
+2. Write the config of the agent with your model to `runner-data/agent/.persuader.conf.json`, as for persuader itself.
+   A `models.json` can lie beside it. The model and its costs are yours, not those of the users.
+3. Write `runner.env`, which only you should be able to read:
+   ```
+   PERSUADER_RUNNER_SERVER=https://persuader.example.com
+   PERSUADER_RUNNER_KEY=runner_...
+   ANTHROPIC_API_KEY=...
+   ```
+4. Start it: `docker compose -f compose.runner.yaml up -d --build`. Without Docker, run `persuader-runner` from the
+   release in a folder with that file as `.env`; the agent `persuader` lies beside it.
+
+| Option | |
+|---|---|
+| `--server`, `PERSUADER_RUNNER_SERVER` | address of the server, with `https://` unless it is on the same computer |
+| `PERSUADER_RUNNER_KEY` | the key; only from the environment or `.env` |
+| `--data-dir`, `PERSUADER_RUNNER_DATA_DIR` | folder of the runner, `runner-data` by default |
+| `--persuader`, `PERSUADER_RUNNER_AGENT` | the agent, if it does not lie beside the runner |
+| `--parallel`, `PERSUADER_RUNNER_PARALLEL` | runs at the same time, 4 by default |
+| `--models`, `PERSUADER_RUNNER_MODELS` | models that agents may choose; all others are replaced by that of the config |
+| `--max-cost`, `PERSUADER_RUNNER_MAX_COST` | US dollars at which a run stops, counted after each step and only for models with known prices |
+| `--fetch`, `PERSUADER_RUNNER_FETCH` | lets agents read web pages after a question; they then reach the network of the runner, too |
+
+**What agents can reach.** Whoever starts a run does not operate the runner, so their yes must not open its computer.
+Reading and changing files, commands, notes and web pages are therefore missing, whatever the config allows. Of the MCP
+servers only those run that `runner-data/agent/mcp-servers.json` lists exactly as the workflow defines them:
+
+```json
+[{ "name": "tickets", "url": "https://tickets.example.com/mcp", "token_env": "TICKETS_TOKEN" }]
+```
+
+Such a server works with your access for everybody whose project may use the runner. Every call of an MCP tool, also of the
+project, asks the user who has started the run. After 24 hours without an answer the run stops.
+
+A run that cannot go on has a `problem`: `lost` (three runners vanished with it), `rights` (the user may not work in the
+project any more), `cost`, `unanswered`, or a text.
 
 | Request of a user | |
 |---|---|

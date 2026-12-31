@@ -1,5 +1,5 @@
 # Builds the server with its web interface for every platform and publishes a release when a tag such as 1.2.3 is
-# pushed. `persuader-server update` loads the archives, so their names and content belong to its interface.
+# pushed, and the runner with the agent it starts. `persuader-server update` loads the archives, so their names and content belong to its interface.
 name: Release
 
 on:
@@ -71,6 +71,13 @@ jobs:
           path: web/dist
       - run: rustup target add "$TARGET"
       - run: cargo build --release --locked --features bundled-web --target "$TARGET"
+      # There is no release of the agent that is new enough, so it is built here, without what a runner has no use for.
+      - name: Build the runner
+        run: |
+          cargo build --release --locked -p persuader-runner --target "$TARGET"
+          git clone --filter=blob:none https://github.com/UXMichael/persuader agent
+          git -C agent checkout --quiet --detach "$(tr -d '[:space:]' < docker/runner/agent.ref)"
+          cargo build --release --locked --no-default-features --bin persuader --manifest-path agent/Cargo.toml --target "$TARGET"
       - name: Pack
         run: |
           name="persuader-server-$TARGET"
@@ -80,10 +87,20 @@ jobs:
           cp "target/$TARGET/release/$program" README.md LICENSE "$name"
           "./$name/$program" --version
           tar -czf "$name.tar.gz" "$name"
+          runner="persuader-runner-$TARGET"
+          end=
+          if [ "$RUNNER_OS" = Windows ]; then end=.exe; fi
+          mkdir "$runner"
+          cp "target/$TARGET/release/persuader-runner$end" "agent/target/$TARGET/release/persuader$end" README.md LICENSE "$runner"
+          "./$runner/persuader-runner$end" --version
+          "./$runner/persuader$end" --version
+          tar -czf "$runner.tar.gz" "$runner"
       - uses: actions/upload-artifact@v7
         with:
           name: persuader-server-${{ matrix.target }}
-          path: persuader-server-${{ matrix.target }}.tar.gz
+          path: |
+            persuader-server-${{ matrix.target }}.tar.gz
+            persuader-runner-${{ matrix.target }}.tar.gz
           if-no-files-found: error
 
   publish:
@@ -99,7 +116,7 @@ jobs:
       # The release becomes visible only after all archives are uploaded.
       - run: |
           case "$GITHUB_REF_NAME" in *-*) prerelease=--prerelease ;; esac
-          gh release create "$GITHUB_REF_NAME" persuader-server-*.tar.gz --verify-tag --generate-notes $prerelease
+          gh release create "$GITHUB_REF_NAME" persuader-server-*.tar.gz persuader-runner-*.tar.gz --verify-tag --generate-notes $prerelease
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

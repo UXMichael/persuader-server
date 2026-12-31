@@ -1,6 +1,6 @@
 [package]
 name = "persuader-runs"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Runs workflows of agents that a persuader-server keeps"
 license = "Apache-2.0"

@@ -17,6 +17,7 @@ mod store;
 pub mod tools;
 pub mod worktrees;
 
+pub use source::plan_of;
 pub use store::{Prepared, Runs, Start, WantedServer, Watcher};
 
 use anyhow::Result;
