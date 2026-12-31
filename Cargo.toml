@@ -78,9 +78,9 @@ tower = { version = "0.5", features = ["util"] }
 wat = "1"
 
 [workspace]
-members = ["crates/persuader-client", "crates/persuader-package", "crates/persuader-workflows", "desktop"]
+members = ["crates/persuader-agent", "crates/persuader-client", "crates/persuader-package", "crates/persuader-runs", "crates/persuader-workflows", "desktop"]
 # `cargo build` in the root builds the server alone, without the libraries that Tauri needs.
-default-members = [".", "crates/persuader-client", "crates/persuader-package", "crates/persuader-workflows"]
+default-members = [".", "crates/persuader-agent", "crates/persuader-client", "crates/persuader-package", "crates/persuader-runs", "crates/persuader-workflows"]
 # Git submodules with workspaces and lockfiles of their own.
 exclude = ["core", "workbench"]
 resolver = "3"

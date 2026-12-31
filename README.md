@@ -338,7 +338,8 @@ way. Lines may lead back; each workflow has a highest number of rounds, so that 
 | `GET /api/v1/workflows/<id>/runs`, `GET /api/v1/runs/<id>` | the runs, and one with the result of each step |
 | `PUT /api/v1/runs/<id>` | the whole run as the tool knows it; a lower `revision` than the saved one changes nothing |
 
-The format is in [`crates/persuader-workflows`](crates/persuader-workflows), which the tools use, too.
+The format is in [`crates/persuader-workflows`](crates/persuader-workflows), which the tools use, too. [`crates/persuader-runs`](crates/persuader-runs)
+runs workflows on the computer of a tool; the server itself runs nothing.
 
 ## Portfolios, programmes and projects after PM²
 
