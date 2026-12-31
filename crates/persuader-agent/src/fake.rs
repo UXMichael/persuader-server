@@ -31,7 +31,10 @@ pub fn run() {
             // Asks for permission or waits for the cancel.
             "session/prompt" => {
                 let text = request["params"]["prompt"][0]["text"].as_str().unwrap();
-                if behavior == "repeats" && text != "ask" {
+                if behavior == "writes" {
+                    std::fs::write("written.txt", text).unwrap();
+                }
+                if ["repeats", "writes"].contains(&behavior.as_str()) && text != "ask" {
                     say(text);
                     let result = json!({"stopReason": "end_turn"});
                     println!("{}", json!({"jsonrpc": "2.0", "id": request["id"], "result": result}));

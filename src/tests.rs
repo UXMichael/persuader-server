@@ -2548,6 +2548,50 @@ async fn a_lost_run_goes_to_another_runner_but_not_forever() {
 }
 
 #[tokio::test]
+async fn a_run_with_a_branch_goes_on_only_where_the_repository_is() {
+    let queue = queue().await;
+    let Queue { app, admin, bob, project, .. } = &queue;
+    let (_, first) = runner(app, admin, "First", project).await;
+    let (_, second) = runner(app, admin, "Second", project).await;
+    let id = project.rsplit('/').next().unwrap();
+    let has = async |key: &str, repositories: Value| {
+        let request = json!({ "version": "1", "repositories": repositories });
+        let claimed = send(app, Method::POST, "/api/v1/runner/claim", key, request).await;
+        assert_eq!(claimed.status, StatusCode::OK, "{}", claimed.body);
+        claimed.body
+    };
+    let shop = || json!({ id: "github.com/shop/app", Uuid::new_v4().to_string(): "elsewhere" });
+    assert_eq!(has(&first, shop()).await, Value::Null);
+    let runners = async || read(app, &format!("{project}/workflows"), bob).await.body["runners"].clone();
+    assert_eq!(runners().await[0]["repository"], "github.com/shop/app");
+    assert_eq!(runners().await[1]["repository"], "");
+
+    let run = queue.start().await;
+    let claimed = has(&first, shop()).await;
+    assert_eq!(claimed["branch"], Value::Null);
+    let path = "/api/v1/runner/run/branch";
+    let named = json!({ "repository": "github.com/shop/app", "branch": "persuader/build-1" });
+    assert_eq!(status(app, Method::PUT, path, bob, named.clone()).await, 401);
+    assert_eq!(
+        status(app, Method::PUT, path, &token(&claimed), json!({ "repository": "", "branch": "" })).await,
+        400
+    );
+    assert_eq!(status(app, Method::PUT, path, &token(&claimed), named).await, 204);
+    let seen = queue.state(&run).await["runner"].clone();
+    assert_eq!(
+        (&seen["repository"], &seen["branch"]),
+        (&json!("github.com/shop/app"), &json!("persuader/build-1"))
+    );
+
+    lose(app, &run).await;
+    assert_eq!(claim(app, &second).await, Value::Null, "it has no repository");
+    assert_eq!(has(&first, shop()).await["branch"], "persuader/build-1");
+    // The operator takes it away again.
+    assert_eq!(has(&first, json!({})).await, Value::Null);
+    assert_eq!(runners().await[0]["repository"], "");
+}
+
+#[tokio::test]
 async fn a_run_stops_and_goes_on_as_its_user_wants() {
     let queue = queue().await;
     let Queue { app, admin, bob, cid, project, .. } = &queue;

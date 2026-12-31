@@ -58,7 +58,8 @@ crates/persuader-runs/
                       own comes through `Surroundings`
 crates/persuader-runner/
                       the program `persuader-runner`: takes runs from a server and works them off with persuader-runs; job.rs
-                      one run from the claim to the end, home.rs what its agents can reach, server.rs requests
+                      one run from the claim to the end, home.rs what its agents can reach, checkout.rs the repository
+                      of a project and the branch of a run, server.rs requests
 crates/persuader-workflows/
                       the format of agents, workflows and runs with its checks: `faults` (cannot be saved) and `gaps` (cannot
                       run yet); the workbench runs workflows with it
@@ -137,6 +138,10 @@ cd web && pnpm typecheck && pnpm test && pnpm build
 - Whoever starts a run on a runner does not operate it. What reaches its computer is missing for the agent, never only
   asked (`NEVER` and `SWITCHES` in `crates/persuader-runner/src/home.rs`). When `docker/runner/agent.ref` moves, compare
   the tools and options of persuader with them. The runner keeps nothing that the server does not have.
+- The result of a run with files is a branch: the runner never merges and never pushes with force, and pushes before the
+  server hears that a step is done. What the repository holds comes from others: the agent gets its config only by
+  `--config` (`rules` in `home.rs`), links are written as plain files, and files are edited only with its tools
+  (`FILES`), never with edits in answers. The token for Git stays out of command lines, files and the agent.
 - No prompt may begin with `/`: the agent would run it as its command, without a question (`prompt` in `engine.rs`).
 - What a run has done is kept in the format of `persuader-workflows`, never in that of adk-graph, which stays pinned.
 - The workbench pins all crates of this repository at one commit.

@@ -13,7 +13,7 @@ COPY . .
 RUN cargo build --release --locked -p persuader-runner && install target/release/persuader-runner /out/
 
 FROM debian:trixie-slim AS runner
-RUN apt-get update && apt-get install --yes --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install --yes --no-install-recommends ca-certificates git openssh-client && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 runner && install --directory --owner runner /data /data/agent
 COPY --from=build /out/persuader /out/persuader-runner /usr/local/bin/
 USER runner

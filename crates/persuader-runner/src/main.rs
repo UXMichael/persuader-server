@@ -1,8 +1,9 @@
 //! Works off runs of workflows for a persuader-server, also while the computers of its users are off.
 //!
 //! `server.rs` speaks with the server, `job.rs` works off one run with the crate persuader-runs, `home.rs` says what its
-//! agents can reach. The runner keeps nothing: the server has all of a run, so another runner can go on with it.
+//! agents can reach, `checkout.rs` brings the files of a project and takes the result to a branch. The runner keeps nothing: the server has all of a run, so another runner can go on with it.
 
+mod checkout;
 mod home;
 mod job;
 mod server;
@@ -10,6 +11,7 @@ mod server;
 mod tests;
 
 use anyhow::{Context, Result, ensure};
+use checkout::Repositories;
 use clap::Parser;
 use home::KEY;
 use persuader_workflows::McpServer;
@@ -37,7 +39,8 @@ pub struct Options {
     server: String,
 
     /// Folder of the runner. What you set up is in `agent/` inside of it: `.persuader.conf.json` and `models.json` with
-    /// the model, as for persuader itself, and `mcp-servers.json` with the MCP servers that agents may use.
+    /// the model, as for persuader itself, `mcp-servers.json` with the MCP servers that agents may use, and
+    /// `repositories.json` with the Git repositories of projects.
     #[arg(long, env = "PERSUADER_RUNNER_DATA_DIR", default_value = "runner-data")]
     data_dir: PathBuf,
 
@@ -79,6 +82,7 @@ struct Runner {
     options: Options,
     url: Url,
     servers: Vec<McpServer>,
+    repositories: Repositories,
     agent: home::Agent,
 }
 
@@ -108,6 +112,7 @@ async fn main() -> Result<()> {
         fs::remove_dir_all(options.runs_dir()).context("could not remove what earlier runs have left")?;
     }
     let servers = home::allowed_servers(&options.agent_dir().join("mcp-servers.json"))?;
+    let repositories = checkout::repositories(&options.agent_dir().join("repositories.json"))?;
     let program = options.persuader.clone().unwrap_or_else(persuader_agent::program);
     check_agent(&program).await?;
     let agent: home::Agent = Arc::new(move |folder| persuader_agent::command(&program, folder, None));
@@ -119,7 +124,7 @@ async fn main() -> Result<()> {
         let _ = stop.send(true);
     });
     tracing::info!("runner {} for {url}", env!("CARGO_PKG_VERSION"));
-    serve(Arc::new(Runner { options, url, servers, agent }), &key, stopping).await;
+    serve(Arc::new(Runner { options, url, servers, repositories, agent }), &key, stopping).await;
     Ok(())
 }
 
@@ -156,7 +161,7 @@ async fn serve(runner: Arc<Runner>, key: &str, mut stopping: watch::Receiver<boo
         while jobs.try_join_next().is_some() {}
         let next = async {
             let place = Arc::clone(&free).acquire_owned().await;
-            (server::claim(&runner.url, key).await, place)
+            (server::claim(&runner.url, key, &runner.repositories).await, place)
         };
         // A claim that is on its way when the runner stops has its run given back by the end of the lease.
         let (claimed, place) = tokio::select! {

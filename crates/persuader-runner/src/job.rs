@@ -4,7 +4,7 @@
 //! carries questions and answers. Nothing here answers for the user.
 
 use crate::Runner;
-use crate::home::{Home, check_servers};
+use crate::home::{Home, check_servers, remove};
 use crate::server::{Answered, Claimed, Desk, Failure, Kind, Question, Wanted};
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -128,6 +128,30 @@ struct Job<'a> {
     reached: Instant,
     renewed: Instant,
     stopping: &'a mut watch::Receiver<bool>,
+    home: Arc<Home>,
+    /// Whether the server knows the branch with the result.
+    named: bool,
+}
+
+/// Why something that takes long did not end well.
+enum Held {
+    Lost,
+    Failed(anyhow::Error),
+}
+
+/// Keeps the run while `work` takes its time, for example with Git. Answers and wishes of the user are heard later.
+async fn hold<T>(desk: &Desk, work: impl Future<Output = Result<T>>) -> Result<T, Held> {
+    let mut work = std::pin::pin!(work);
+    loop {
+        tokio::select! {
+            done = &mut work => return done.map_err(Held::Failed),
+            () = tokio::time::sleep(RENEW) => {
+                if let Err(Failure::Lost) = desk.renew().await {
+                    return Err(Held::Lost);
+                }
+            }
+        }
+    }
 }
 
 pub async fn work(runner: &Runner, claimed: Claimed, mut stopping: watch::Receiver<bool>) {
@@ -135,9 +159,22 @@ pub async fn work(runner: &Runner, claimed: Claimed, mut stopping: watch::Receiv
     let server = |claimed: &Claimed| Server::new(runner.url.clone(), Some(claimed.token.clone()), None);
     let desk = Desk(server(&claimed));
     tracing::info!("run {id}: started for a user of project {}", claimed.project_id);
-    let home = match Home::create(runner, id, server(&claimed)) {
+    let created = tokio::select! {
+        created = hold(&desk, Home::create(runner, &claimed, server(&claimed))) => Some(created),
+        () = async { _ = stopping.wait_for(|stop| *stop).await } => None,
+    };
+    let Some(created) = created else {
+        clear(runner, id);
+        return give_back(id, &desk, None).await;
+    };
+    let home = match created {
         Ok(home) => Arc::new(home),
-        Err(error) => {
+        Err(Held::Lost) => {
+            tracing::warn!("run {id}: lost before it began");
+            return clear(runner, id);
+        }
+        Err(Held::Failed(error)) => {
+            clear(runner, id);
             // Another runner may have more luck, but not this one again and again.
             tracing::error!("run {id}: {error:#}");
             give_back(id, &desk, Some(&format!("{error:#}"))).await;
@@ -159,6 +196,8 @@ pub async fn work(runner: &Runner, claimed: Claimed, mut stopping: watch::Receiv
                 reached: Instant::now(),
                 renewed: Instant::now(),
                 stopping: &mut stopping,
+                home: Arc::clone(&home),
+                named: claimed.branch.is_some(),
             };
             job.go(claimed.answers).await;
         }
@@ -189,7 +228,8 @@ fn begin(runner: &Runner, claimed: &Claimed, home: &Arc<Home>) -> Result<(Arc<Ru
         task: claimed.task.clone(),
         workspace: home.folder(),
         folder: home.folder(),
-        worktree: None,
+        // Then each step is committed there.
+        worktree: home.checkout.as_ref().map(|_| home.folder()),
         // It rests until the answers are in.
         state: RunState::Paused,
         records: claimed.records.clone(),
@@ -209,6 +249,10 @@ fn begin(runner: &Runner, claimed: &Claimed, home: &Arc<Home>) -> Result<(Arc<Ru
     let surroundings: Arc<Home> = Arc::clone(home);
     let run = Run::open(&home.runs(), home.worktrees(), kept, Arc::new(Persuader(surroundings)), tell)?;
     Ok((run.context("the run is open twice")?, heard))
+}
+
+fn clear(runner: &Runner, run: Uuid) {
+    remove(&runner.options.runs_dir().join(run.to_string()));
 }
 
 /// Tries for a moment; otherwise the lease ends by itself.
@@ -254,6 +298,16 @@ impl Job<'_> {
             }
         };
         if kept.revision > self.sent {
+            // What the server hears is done has to be in the branch.
+            match self.push().await {
+                Ok(()) => {}
+                Err(Held::Lost) => return,
+                Err(Held::Failed(error)) => {
+                    let problem = format!("the result could not be pushed: {error:#}");
+                    tracing::warn!("run {id}: {problem}");
+                    return give_back(id, &self.desk, Some(&problem)).await;
+                }
+            }
             match self.desk.save(&draft).await {
                 Err(Failure::Lost) => return,
                 Err(failure) => tracing::warn!("run {id}: its end could not be saved: {failure}"),
@@ -311,6 +365,12 @@ impl Job<'_> {
     async fn meet(&mut self) -> Result<Option<End>, Failure> {
         let kept = self.run.kept();
         if kept.revision > self.sent {
+            match self.push().await {
+                Ok(()) => {}
+                Err(Held::Lost) => return Err(Failure::Lost),
+                // The last try is at the end.
+                Err(Held::Failed(error)) => return Ok(Some(End::Problem(format!("{error:#}")))),
+            }
             self.desk.save(&kept.draft()).await?;
             self.sent = kept.revision;
             if kept.state.is_over() {
@@ -342,6 +402,32 @@ impl Job<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// Brings the commits of the steps to the branch of the run.
+    async fn push(&mut self) -> Result<(), Held> {
+        let Some(checkout) = &self.home.checkout else { return Ok(()) };
+        hold(&self.desk, async {
+            let mut pushed = checkout.push().await;
+            for wait in [1, 5] {
+                if pushed.is_ok() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                pushed = checkout.push().await;
+            }
+            pushed
+        })
+        .await?;
+        if !self.named && checkout.is_there() {
+            match self.desk.name_branch(&checkout.repository(), &checkout.branch).await {
+                Ok(()) => self.named = true,
+                Err(Failure::Lost) => return Err(Held::Lost),
+                // The branch is there, so the work is not lost.
+                Err(failure) => tracing::warn!("run {}: {failure}", self.run.id),
+            }
+        }
+        Ok(())
     }
 
     async fn ask(&mut self, kept: &Kept) -> Result<(), Failure> {

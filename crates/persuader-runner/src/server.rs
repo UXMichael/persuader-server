@@ -1,5 +1,6 @@
 //! What a runner says to the server, see "Runners" in the README.
 
+use crate::checkout::Repositories;
 use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, Utc};
 use persuader_client::{Server, request};
@@ -7,6 +8,7 @@ use persuader_workflows::Record;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::fmt;
 use std::time::Duration;
 use url::Url;
@@ -77,6 +79,18 @@ pub struct Claimed {
     pub records: Vec<Record>,
     pub started_at: DateTime<Utc>,
     pub answers: Vec<Answered>,
+    /// That an earlier runner has pushed.
+    #[serde(default)]
+    pub branch: Option<String>,
+}
+
+impl Claimed {
+    pub fn workflow_name(&self) -> String {
+        let id = self.workflow_id.to_string();
+        let all = self.plan["workflows"].as_array().into_iter().flatten();
+        let name = all.filter(|workflow| workflow["id"] == id.as_str()).find_map(|it| it["name"].as_str());
+        name.unwrap_or("run").to_owned()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -118,10 +132,11 @@ fn read<T: DeserializeOwned>(body: Value) -> Result<T, Failure> {
 }
 
 /// The next run; None when there is nothing to do.
-pub async fn claim(url: &Url, key: &str) -> Result<Option<Claimed>, Failure> {
+pub async fn claim(url: &Url, key: &str, repositories: &Repositories) -> Result<Option<Claimed>, Failure> {
     let server = Server::new(url.clone(), Some(key.to_owned()), None);
-    let version = json!({ "version": env!("CARGO_PKG_VERSION") });
-    read(send(&server, "POST", "claim", Some(&version)).await?)
+    let names: HashMap<_, _> = repositories.iter().map(|(project, it)| (project, it.shown())).collect();
+    let request = json!({ "version": env!("CARGO_PKG_VERSION"), "repositories": names });
+    read(send(&server, "POST", "claim", Some(&request)).await?)
 }
 
 /// The way to the server for one run.
@@ -130,6 +145,12 @@ pub struct Desk(pub Server);
 impl Desk {
     pub async fn save(&self, draft: &Value) -> Result<(), Failure> {
         send(&self.0, "PUT", "run", Some(draft)).await.map(drop)
+    }
+
+    /// Where the result is.
+    pub async fn name_branch(&self, repository: &str, branch: &str) -> Result<(), Failure> {
+        let body = json!({ "repository": repository, "branch": branch });
+        send(&self.0, "PUT", "run/branch", Some(&body)).await.map(drop)
     }
 
     pub async fn renew(&self) -> Result<Renewed, Failure> {
