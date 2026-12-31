@@ -145,6 +145,19 @@ async fn branches_of_different_length_meet_once() {
     assert_eq!((record.model.as_deref(), record.tokens, record.cost), (Some("m"), Some(5), Some(0.5)));
 }
 
+/// The agent would run it by itself, without asking anybody.
+#[tokio::test]
+async fn no_prompt_is_a_command_of_the_agent() {
+    let mut plan = plan(vec![flow(vec![task("a", "/run ls")], "start>a")]);
+    for role in ["/read-only /etc/passwd", "  /run ls", ""] {
+        Arc::get_mut(&mut plan).unwrap().agents.get_mut(&AGENT).unwrap().definition.role = role.into();
+        let host = Fake::telling();
+        go(&host, &plan).await;
+        let prompt = host.prompt("a", 1);
+        assert!(prompt.starts_with('#') && prompt.contains(role.trim()), "{prompt}");
+    }
+}
+
 #[tokio::test]
 async fn texts_name_results() {
     let steps = vec![task("a", "Plan {{input}}"), agent("b"), task("c", "Use {{ a }} and {{B}}, not {{c}}")];
