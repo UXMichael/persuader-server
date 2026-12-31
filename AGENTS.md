@@ -65,7 +65,7 @@ crates/persuader-workflows/
 desktop/              Tauri app: web/ in a window; its Rust side holds the token and sends the requests
 web/                  React interface for browser and desktop app; api.ts has all calls, locales/ its texts (DE, EN),
                       kinds.tsx the color and icon of each kind of thing.
-                      Portfolios, projects, teams and boards are pages of workbench/packages/projects
+                      Portfolios, projects, teams, boards and runs of workflows are pages of workbench/packages/projects
 docker/keycloak/      test realm, imported by compose.yaml
 docker/runner/        image of the runner; agent.ref is the commit of persuader that goes with it, also in releases
 docker/caddy/         HTTPS and a public address for tests, used by compose.public.yaml

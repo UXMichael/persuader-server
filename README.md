@@ -345,7 +345,8 @@ runs workflows on the computer of a tool; the server itself runs nothing.
 
 A runner is a program on a computer of its own that asks the server for runs and works them off. So far it runs workflows
 whose agents need no files: they work with the project on the server, and each run has an empty folder that is deleted
-afterwards. The pages for runners are not there yet, only the requests below.
+afterwards. Administrators manage them on the page "Runners". Everybody starts runs on the page "Workflows" or in the
+app, and answers their questions there.
 
 - Only administrators create a runner, and release it for single projects. Its key is shown once. Whoever has it gets the
   runs of these projects, so keep it like a password: it is not bound to a device key, and works also with
@@ -362,10 +363,10 @@ afterwards. The pages for runners are not there yet, only the requests below.
 
 **Set one up**
 
-1. Create the runner as an administrator (`POST /api/v1/runners`) and keep its key.
+1. Create the runner as an administrator on the page "Runners", choose its projects, and copy the lines with its key.
 2. Write the config of the agent with your model to `runner-data/agent/.persuader.conf.json`, as for persuader itself.
    A `models.json` can lie beside it. The model and its costs are yours, not those of the users.
-3. Write `runner.env`, which only you should be able to read:
+3. Write these lines and the key of your model to `runner.env`, which only you should be able to read:
    ```
    PERSUADER_RUNNER_SERVER=https://persuader.example.com
    PERSUADER_RUNNER_KEY=runner_...
