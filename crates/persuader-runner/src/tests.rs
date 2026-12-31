@@ -1,6 +1,6 @@
 //! Whole runs with a server and an agent that only play their parts.
 
-use crate::{Options, Runner, job, server};
+use crate::{Options, Runner, checkout, job, server};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -8,6 +8,7 @@ use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use clap::Parser;
 use persuader_agent::fake;
+use persuader_runs::worktrees::git;
 use persuader_workflows::McpServer;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -85,13 +86,15 @@ async fn stage(behavior: &'static str, options: &[&str]) -> Stage {
     let options = [&["runner", "--server", &url, "--data-dir", folder], options].concat();
     let agent = move |folder: &Path| {
         let mut command = fake::command("tests::fake_agent", behavior);
-        command.current_dir(folder);
+        // What follows is no option of the test program.
+        command.current_dir(folder).arg("--");
         command
     };
     let runner = Runner {
         options: Options::parse_from(options),
         url: url.parse().unwrap(),
         servers: vec![],
+        repositories: Default::default(),
         agent: Arc::new(agent),
     };
     Stage { runner, said, _data: data }
@@ -226,4 +229,43 @@ async fn the_operator_sets_the_limits() {
     stage.said.lock().unwrap().requests.clear();
     stage.work(claimed(json!({}), spent, json!([]))).await;
     assert_eq!(stage.sent("POST /release"), [json!({ "problem": "cost" })]);
+}
+
+#[tokio::test]
+async fn the_work_of_a_run_is_in_its_branch_before_the_server_hears_of_it() {
+    let mut stage = stage("writes", &[]).await;
+    let parent = tempfile::tempdir().unwrap();
+    let (bare, repository) = checkout::tests::origin(parent.path());
+    stage.runner.repositories.insert(OTHER.parse().unwrap(), repository);
+    stage.work(claimed(json!({}), json!([]), json!([]))).await;
+    assert_eq!(stage.last_state(), "waiting");
+    let named = stage.sent("PUT /branch");
+    let branch = named[0]["branch"].as_str().unwrap();
+    assert_eq!((named.len(), branch), (1, "persuader/letter-000000000003"));
+    let log = git(&bare, &["log", "--format=%an %s", branch]).unwrap();
+    assert!(log.starts_with("persuader Write\n"), "{log}");
+    assert!(git(&bare, &["ls-tree", "--name-only", branch]).unwrap().contains("written.txt"));
+
+    // Without the repository there is nothing to go on with.
+    stage.runner.repositories.clear();
+    let mut again = claimed(json!({}), json!([]), json!([]));
+    again.branch = Some(branch.to_owned());
+    stage.work(again).await;
+    let problem = stage.sent("POST /release").last().unwrap()["problem"].to_string();
+    assert!(problem.contains("does not know the repository"), "{problem}");
+}
+
+#[tokio::test]
+async fn a_step_whose_result_cannot_be_pushed_is_not_done() {
+    let mut stage = stage("writes", &[]).await;
+    let parent = tempfile::tempdir().unwrap();
+    let (bare, repository) = checkout::tests::origin(parent.path());
+    git(&bare, &["config", "receive.maxInputSize", "1"]).unwrap();
+    stage.runner.repositories.insert(OTHER.parse().unwrap(), repository);
+    stage.work(claimed(json!({}), json!([]), json!([]))).await;
+    let done =
+        |run: &Value| run["records"].as_array().unwrap().iter().any(|record| record["state"] == "done");
+    assert!(!stage.sent("PUT ").iter().any(done));
+    let problem = stage.sent("POST /release").last().unwrap()["problem"].to_string();
+    assert!(problem.contains("could not be pushed"), "{problem}");
 }

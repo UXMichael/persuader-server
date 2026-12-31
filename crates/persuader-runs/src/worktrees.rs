@@ -116,7 +116,7 @@ fn hash(bytes: impl IntoIterator<Item = u8>) -> u64 {
 }
 
 /// A name for a branch and a folder on every system.
-fn slug(title: &str) -> String {
+pub fn slug(title: &str) -> String {
     let mut slug = String::new();
     for c in title.to_lowercase().chars() {
         match c {

@@ -36,6 +36,11 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0013_priorities_attachments.sql"),
     },
     Migration { version: 14, name: "runners", sql: include_str!("../../migrations/0014_runners.sql") },
+    Migration {
+        version: 15,
+        name: "run branches",
+        sql: include_str!("../../migrations/0015_run_branches.sql"),
+    },
 ];
 
 /// The version of the tables that this program works with.

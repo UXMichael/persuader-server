@@ -343,9 +343,9 @@ runs workflows on the computer of a tool; the server itself runs nothing.
 
 ### Runners
 
-A runner is a program on a computer of its own that asks the server for runs and works them off. So far it runs workflows
-whose agents need no files: they work with the project on the server, and each run has an empty folder that is deleted
-afterwards. Administrators manage them on the page "Runners". Everybody starts runs on the page "Workflows" or in the
+A runner is a program on a computer of its own that asks the server for runs and works them off. Its agents work
+with the project on the server and, if the operator names a Git repository for the project, with its files. Then the
+result is a branch. Each run has a folder of its own that is deleted afterwards. Administrators manage them on the page "Runners". Everybody starts runs on the page "Workflows" or in the
 app, and answers their questions there.
 
 - Only administrators create a runner, and release it for single projects. Its key is shown once. Whoever has it gets the
@@ -387,8 +387,8 @@ app, and answers their questions there.
 | `--fetch`, `PERSUADER_RUNNER_FETCH` | lets agents read web pages after a question; they then reach the network of the runner, too |
 
 **What agents can reach.** Whoever starts a run does not operate the runner, so their yes must not open its computer.
-Reading and changing files, commands, notes and web pages are therefore missing, whatever the config allows. Of the MCP
-servers only those run that `runner-data/agent/mcp-servers.json` lists exactly as the workflow defines them:
+Commands, notes and web pages are therefore missing, whatever the config allows, and so are files without a repository.
+Of the MCP servers only those run that `runner-data/agent/mcp-servers.json` lists exactly as the workflow defines them:
 
 ```json
 [{ "name": "tickets", "url": "https://tickets.example.com/mcp", "token_env": "TICKETS_TOKEN" }]
@@ -397,6 +397,35 @@ servers only those run that `runner-data/agent/mcp-servers.json` lists exactly a
 Such a server works with your access for everybody whose project may use the runner. Every call of an MCP tool, also of the
 project, asks the user who has started the run. After 24 hours without an answer the run stops.
 
+**Files of a project.** `runner-data/agent/repositories.json` says which repository belongs to which project. The id of a
+project is in the address of its page:
+
+```json
+{ "0198c0de-...": { "url": "https://github.com/shop/app", "branch": "main", "token": "SHOP_TOKEN" } }
+```
+
+| Key | |
+|---|---|
+| `url` | with `https://`, or for SSH with a key of the runner's account; never with a password |
+| `branch` | where runs begin; the default branch of the repository if it is missing |
+| `token` | the environment variable with the access token, for example in `runner.env`; it needs to read and write contents |
+| `user` | the name that goes with the token, `x-access-token` by default as for GitHub; GitLab takes `oauth2` |
+| `name`, `email` | who the commits are from |
+
+- Each run works in a fresh checkout on the branch `persuader/<workflow>-<part of its id>`. After each step the runner
+  pushes what has changed, so another runner can go on. The page of the run shows the branch, and you review it like any
+  other. The runner never merges and never pushes with force. Protect your main branch all the same: the token could do
+  both.
+- Agents read and edit files only inside the checkout, without a question for each. Whoever may start workflows of the
+  project can therefore read its whole repository. Edits of files that steer an agent, such as `AGENTS.md`, still ask.
+- Agents run no commands there, so no tests and no builds. Let the CI of the repository check the branch.
+- Links in the repository are plain files for the agents, submodules and Git LFS are not loaded, and the settings, MCP
+  servers and skills of persuader or Claude in it do not count. Instructions in `AGENTS.md`, `CLAUDE.md` and
+  `CONVENTIONS.md` do.
+- Every runner of the project may take a run, so give the repository to all of them. A run that has a branch only goes to
+  one that has a repository.
+- The file is read when the runner starts, which needs `git` on its computer.
+
 A run that cannot go on has a `problem`: `lost` (three runners vanished with it), `rights` (the user may not work in the
 project any more), `cost`, `unanswered`, or a text.
 
@@ -404,15 +433,16 @@ project any more), `cost`, `unanswered`, or a text.
 |---|---|
 | `GET`, `POST /api/v1/runners`, `PUT`, `DELETE .../<id>` | administrators only; `name`, `blocked` and `projects` (ids). The answer to `POST` has the `key` |
 | `POST /api/v1/runners/<id>/key` | a new `key`; the old one ends |
-| `GET /api/v1/projects/<id>/workflows` | also has the `runners` of the project and whether they are `online` |
+| `GET /api/v1/projects/<id>/workflows` | also has the `runners` of the project, whether they are `online`, and their `repository` |
 | `POST /api/v1/workflows/<id>/runs` | starts a run on a runner, with the `version` the user has seen and the `task` |
 | `POST /api/v1/runs/<id>/pause`, `/resume`, `/cancel` | |
 | `GET /api/v1/questions`, `POST .../<id>/answer` | open questions to the user; an answer has the `option` of a permission, or `approved` and `note` |
 
 | Request of a runner | |
 |---|---|
-| `POST /api/v1/runner/claim` | with its key as `Authorization: Bearer` and its `version`: the next run with its token, or `null` |
+| `POST /api/v1/runner/claim` | with its key as `Authorization: Bearer` its `version` and its `repositories` (names by project): the next run with its token, or `null` |
 | `PUT /api/v1/runner/run` | with the token of the run, as all below: the whole run as the runner knows it |
+| `PUT /api/v1/runner/run/branch` | the `repository` and `branch` with what the agents have changed |
 | `POST /api/v1/runner/run/renew` | extends the token; the answer has what the user wants (`run`, `pause`, `cancel`) and new `answers` |
 | `POST /api/v1/runner/run/release` | gives the run back, with a `problem` if it cannot go on |
 | `POST /api/v1/runner/run/questions`, `DELETE .../<id>` | asks the user, and removes a question once its answer has arrived |

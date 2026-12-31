@@ -77,6 +77,9 @@ pub struct RunnerState {
     pub wanted: Wanted,
     /// Why it does not go on: `lost` when it has lost too many runners, or what the last one said.
     pub problem: String,
+    /// Where the result is; both "" as long as nothing was changed.
+    pub repository: String,
+    pub branch: String,
 }
 
 /// A run as a tool sends it.
@@ -154,6 +157,8 @@ impl RunnerState {
             claimed: until.is_some_and(|until| until > Utc::now()),
             wanted: Wanted::read(row, "wanted")?,
             problem: row.get("problem")?,
+            repository: row.get("repository")?,
+            branch: row.get("branch")?,
         }))
     }
 }
@@ -186,7 +191,7 @@ const WORKFLOW: &str =
 const RUN: &str =
     "SELECT r.id, r.workflow_id, r.workflow_version, r.user_id, u.name AS user_name, r.revision,
                        r.state, r.task, r.started_at, r.updated_at, j.run_id AS job_id, j.wanted, j.leased_until, j.problem,
-                       n.name AS runner_name
+                       j.repository, j.branch, n.name AS runner_name
                    FROM workflow_runs r
                    LEFT JOIN users u ON u.id = r.user_id
                    LEFT JOIN workflow_jobs j ON j.run_id = r.id

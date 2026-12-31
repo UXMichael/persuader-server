@@ -31,6 +31,7 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 const MAX_PROBLEM: usize = 2_000;
+const MAX_BRANCH: usize = 300;
 const MAX_STEP: usize = 1_000;
 
 pub fn router() -> Router<App> {
@@ -46,6 +47,7 @@ pub fn router() -> Router<App> {
         .route("/api/v1/runner/claim", post(claim))
         .route("/api/v1/runner/run", put(save).layer(DefaultBodyLimit::max(MAX_RUN)))
         .route("/api/v1/runner/run/renew", post(renew))
+        .route("/api/v1/runner/run/branch", put(name_branch))
         .route("/api/v1/runner/run/release", post(release))
         .route("/api/v1/runner/run/questions", post(ask))
         .route("/api/v1/runner/run/questions/{id}", delete(drop_question))
@@ -330,6 +332,9 @@ impl FromRequestParts<App> for Running {
 struct ClaimRequest {
     /// Of the runner.
     version: String,
+    /// Their names by project, such as `github.com/shop/app`.
+    #[serde(default)]
+    repositories: HashMap<Uuid, String>,
 }
 
 #[derive(Serialize)]
@@ -352,6 +357,8 @@ struct ClaimedRun {
     started_at: DateTime<Utc>,
     /// To questions of the runner that had it before.
     answers: Vec<Answered>,
+    /// That it has pushed.
+    branch: Option<String>,
 }
 
 /// Null when there is nothing to do.
@@ -361,6 +368,9 @@ async fn claim(
     Json(request): Json<ClaimRequest>,
 ) -> ApiResult<Json<Option<ClaimedRun>>> {
     let version: String = request.version.chars().take(80).collect();
+    let repositories = request.repositories.into_iter().map(|(project, name)| (project, short(&name)));
+    let repositories = repositories.filter(|(_, name)| !name.is_empty()).collect();
+    app.store.runner_has(runner, &repositories).await?;
     let Some(claim) = app.store.claim_run(runner, &version).await? else { return Ok(Json(None)) };
     let id = claim.run;
     let user = app.store.user(claim.user).await?.ok_or(ApiError::NotFound)?;
@@ -387,6 +397,7 @@ async fn claim(
         records: app.store.run_records(id).await?,
         started_at: run.started_at,
         answers: app.store.answers(id).await?,
+        branch: claim.branch,
     })))
 }
 
@@ -424,6 +435,31 @@ async fn save(
 ) -> ApiResult<StatusCode> {
     check_run(&app, &draft).await?;
     app.store.save_job(running.scope, &running.token, &draft).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Names of repositories and branches come from the computer of the runner.
+fn short(name: &str) -> String {
+    name.trim().chars().filter(|char| !char.is_control()).take(MAX_BRANCH).collect()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Branch {
+    repository: String,
+    branch: String,
+}
+
+async fn name_branch(
+    State(app): State<App>,
+    running: Running,
+    Json(named): Json<Branch>,
+) -> ApiResult<StatusCode> {
+    let (repository, branch) = (short(&named.repository), short(&named.branch));
+    if repository.is_empty() || branch.is_empty() {
+        return Err(ApiError::BadRequest("The branch is missing."));
+    }
+    app.store.name_branch(running.scope.run, &running.token, &repository, &branch).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

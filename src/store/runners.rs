@@ -37,6 +37,8 @@ pub struct Runner {
     pub id: Uuid,
     pub name: String,
     pub online: bool,
+    /// Where it lets agents of this project change files; "" without one, and in lists of all runners.
+    pub repository: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -92,6 +94,8 @@ pub struct Claim {
     pub user: Uuid,
     pub plan: Value,
     pub token: String,
+    /// That an earlier runner has pushed.
+    pub branch: Option<String>,
 }
 
 /// As the runner asks it. The id is its own, so that a repeated request does not ask twice.
@@ -139,7 +143,7 @@ impl RunnerInfo {
         let blocked: bool = row.get("blocked")?;
         let online = !blocked && is_online(seen_at);
         Ok(Self {
-            runner: Runner { id: row.get("id")?, name: row.get("name")?, online },
+            runner: Runner { id: row.get("id")?, name: row.get("name")?, online, repository: String::new() },
             blocked,
             version: row.get("version")?,
             created_at: row.get("created_at")?,
@@ -305,11 +309,16 @@ impl Store {
 
     /// Those that may run the workflows of a project.
     pub async fn project_runners(&self, project: Uuid) -> Result<Vec<Runner>> {
-        const SQL: &str = "SELECT r.id, r.name, r.seen_at
+        const SQL: &str = "SELECT r.id, r.name, r.seen_at, p.repository
                            FROM runners r JOIN runner_projects p ON p.runner_id = r.id
                            WHERE p.project_id = $1 AND r.blocked = $2 ORDER BY lower(r.name), r.id";
         all(self.db.query(SQL, values![project, false]).await?, |row| {
-            Ok(Runner { id: row.get("id")?, name: row.get("name")?, online: is_online(row.get("seen_at")?) })
+            Ok(Runner {
+                id: row.get("id")?,
+                name: row.get("name")?,
+                online: is_online(row.get("seen_at")?),
+                repository: row.get("repository")?,
+            })
         })
     }
 
@@ -406,6 +415,38 @@ impl Store {
         Ok(())
     }
 
+    /// The repositories that the runner has, by project. It says so with each request, but rarely something new.
+    pub async fn runner_has(&self, runner: Uuid, repositories: &HashMap<Uuid, String>) -> Result<()> {
+        const KNOWN: &str = "SELECT project_id, repository FROM runner_projects WHERE runner_id = $1";
+        const SET: &str =
+            "UPDATE runner_projects SET repository = $3 WHERE runner_id = $1 AND project_id = $2";
+        let mut is_new = false;
+        for row in self.db.query(KNOWN, values![runner]).await? {
+            let project: Uuid = row.get("project_id")?;
+            let known: Option<String> = row.get("repository")?;
+            let has = repositories.get(&project);
+            if known.filter(|known| !known.is_empty()).as_ref() != has {
+                self.db.execute(SET, values![runner, project, has.map(String::as_str)]).await?;
+                is_new = true;
+            }
+        }
+        if is_new {
+            self.tell().await;
+        }
+        Ok(())
+    }
+
+    /// Where the result of a run is.
+    pub async fn name_branch(&self, run: Uuid, token: &str, repository: &str, branch: &str) -> ApiResult<()> {
+        const SQL: &str = "UPDATE workflow_jobs SET repository = $3, branch = $4
+                           WHERE run_id = $1 AND token_hash = $2 AND leased_until > {now}";
+        if self.db.execute(SQL, values![run, hash(token), repository, branch]).await? == 0 {
+            return Err(ApiError::SignInRequired);
+        }
+        self.tell().await;
+        Ok(())
+    }
+
     /// The run that has waited longest among the projects of the runner.
     pub async fn claim_run(&self, runner: Uuid, version: &str) -> Result<Option<Claim>> {
         const TAKE: &str = "UPDATE workflow_jobs SET
@@ -418,13 +459,14 @@ impl Store {
         self.runner_seen(runner, version).await?;
         self.settle_lost().await?;
         let sql = format!(
-            "SELECT j.run_id, j.project_id, j.definitions, r.user_id
+            "SELECT j.run_id, j.project_id, j.definitions, j.branch, r.user_id
              FROM workflow_jobs j
              JOIN workflow_runs r ON r.id = j.run_id
              JOIN users u ON u.id = r.user_id
              JOIN runner_projects p ON p.project_id = j.project_id
              WHERE p.runner_id = $1 AND u.state = 'active' AND j.wanted = 'run'
                  AND (j.leased_until IS NULL OR j.leased_until < {{now}})
+                 AND (j.branch IS NULL OR p.repository IS NOT NULL)
                  AND (r.state = 'running' OR r.state = 'waiting' AND EXISTS
                      (SELECT q.id FROM workflow_questions q WHERE q.run_id = j.run_id AND q.answered_at IS NOT NULL))
              ORDER BY j.queued_at, j.run_id OFFSET 0 ROWS FETCH NEXT {CANDIDATES} ROWS ONLY"
@@ -445,6 +487,7 @@ impl Store {
                 user: row.get("user_id")?,
                 plan: row.get("definitions")?,
                 token,
+                branch: row.get("branch")?,
             }));
         }
         Ok(None)
