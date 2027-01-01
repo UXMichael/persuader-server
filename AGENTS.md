@@ -43,8 +43,11 @@ src/                  the server (axum)
   system.rs, web.rs   page "System" with the servers that run; the web interface from a folder or in the program
   store.rs, store/    all SQL, written once for all databases
   tests.rs            whole requests, each test with a database of its own
+crates/persuader-adk/  the agent on ADK-Rust that runs inside of a program, for the workbench, workflows and the runner: session.rs a chat,
+                      talk.rs one answer, gate.rs each tool call (rules, questions), tools/, model.rs, mcp.rs, team.rs and board.rs (AI
+                      Teams on local boards), profiles.rs, extensions.rs, memory.rs (notes), documents.rs (search in documents)
 crates/persuader-agent/
-                      runs `persuader --acp`, client side of ACP; `fake.rs` stands in for it in tests (feature `fake`)
+                      starts it and speaks the client side of ACP with it; `fake.rs` stands in for it in tests (feature `fake`)
 crates/persuader-client/
                       for every persuader tool: sign-in through the browser, `servers.json` with the servers, their tokens
                       in the keychain, device keys, requests
@@ -52,14 +55,15 @@ crates/persuader-package/
                       files of an extension on the way between server and tools; both check the paths with it
 crates/persuader-runs/
                       runs workflows, for the workbench and other programs; the server itself runs nothing: engine.rs along the
-                      lines with adk-graph, steps.rs a `persuader --acp` per step, tools.rs the boards of the project for an
+                      lines with adk-graph, steps.rs an agent per step, tools.rs the boards of the project for an
                       agent, pictures.rs attachments it can look at, places.rs and worktrees.rs Git worktrees, run.rs a run and
-                      its file, store.rs all runs on a computer, source.rs requests to the server. What a program has of its
+                      its file, store.rs all runs on a computer, source.rs requests to the server, claims/ works off runs that wait on a server (job.rs one run from the claim to the
+                      end, computer.rs the computer of a user as a runner for them alone). What a program has of its
                       own comes through `Surroundings`
 crates/persuader-runner/
-                      the program `persuader-runner`: takes runs from a server and works them off with persuader-runs; job.rs
-                      one run from the claim to the end, home.rs what its agents can reach, checkout.rs the repository
-                      of a project and the branch of a run, server.rs requests
+                      the program `persuader-runner`: takes runs from a server and works them off with `claims/` of
+                      persuader-runs; home.rs what its agents can reach, checkout.rs the repository
+                      of a project and the branch of a run
 crates/persuader-workflows/
                       the format of agents, workflows and runs with its checks: `faults` (cannot be saved) and `gaps` (cannot
                       run yet); the workbench runs workflows with it
@@ -68,7 +72,7 @@ web/                  React interface for browser and desktop app; api.ts has al
                       kinds.tsx the color and icon of each kind of thing.
                       Portfolios, projects, teams, boards and runs of workflows are pages of workbench/packages/projects
 docker/keycloak/      test realm, imported by compose.yaml
-docker/runner/        image of the runner; agent.ref is the commit of persuader that goes with it, also in releases
+docker/runner/        image of the runner
 docker/caddy/         HTTPS and a public address for tests, used by compose.public.yaml
 core/                 submodule persuader: config schema, crates/persuader-config, persuader-extensions and
                       persuader-knowledge (LanceDB)
@@ -132,15 +136,20 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   has seen.
 - A run on a runner belongs to it only while it is leased. Whatever changes its row in `workflow_jobs` locks that row first
   (`lock` in `src/store/runners.rs`), and each claim makes a new token, so a runner that has lost the run cannot write.
+- A computer of a user (`runners.user_id`) gets only runs that this user has started for just this one, and only with their sign-in
+  (`Claimant::Computer`). Runs for a runner never go to a computer, nor the other way round.
 - The token of a run has the rights of its user in one project, and opens only `RUN_REQUESTS` in `src/auth/session.rs`. Add
   nothing there that deletes, answers questions or reaches beyond the project. What only people decide asks
   `Caller::is_person`.
+- Neither the server, a runner nor the workbench may need the command line tool persuader: nothing here builds, packs or starts it. Only
+  crates and the config schema come from `core/`. [docs/architecture.md](docs/architecture.md) says who does what.
+- Every tool call of an agent goes through `Gate` in `crates/persuader-adk/src/gate.rs`. What it reads from a project can only make the
+  rules stricter. What an extension would check with a hook asks the user instead, because hooks do not run here.
 - Whoever starts a run on a runner does not operate it. What reaches its computer is missing for the agent, never only
-  asked (`NEVER` and `SWITCHES` in `crates/persuader-runner/src/home.rs`). When `docker/runner/agent.ref` moves, compare
-  the tools and options of persuader with them. The runner keeps nothing that the server does not have.
+  asked (`Options` in `crates/persuader-runner/src/home.rs`): a new tool or option of `persuader-adk` is off by default. The runner keeps nothing that the server does not have.
 - The result of a run with files is a branch: the runner never merges and never pushes with force, and pushes before the
-  server hears that a step is done. What the repository holds comes from others: the agent gets its config only by
-  `--config` (`rules` in `home.rs`), links are written as plain files, and files are edited only with its tools
+  server hears that a step is done. What the repository holds comes from others: the agent gets its config only from
+  the operator (`project_config: false`, `rules` in `home.rs`), links are written as plain files, and files are edited only with its tools
   (`FILES`), never with edits in answers. The token for Git stays out of command lines, files and the agent.
 - No prompt may begin with `/`: the agent would run it as its command, without a question (`prompt` in `engine.rs`).
 - What a run has done is kept in the format of `persuader-workflows`, never in that of adk-graph, which stays pinned.
