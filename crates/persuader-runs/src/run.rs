@@ -656,7 +656,7 @@ impl Run {
         let (starting, hearing) = (Arc::clone(self), Arc::downgrade(self));
         let (starting_key, hearing_key) = (key.clone(), key.clone());
         let answer = steps::work(
-            steps::without_proxy(surroundings.agent(assignment.folder)),
+            surroundings.agent(assignment.folder),
             surroundings.client_info(),
             assignment,
             move |agent| {
