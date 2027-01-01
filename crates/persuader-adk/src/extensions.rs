@@ -2,12 +2,13 @@
 //! allowed. Their files and the choice of the user are in the crate `persuader-extensions`.
 //!
 //! Skills, commands and prompts of extensions are not used here. Neither are hooks, which can guard the user: where one
-//! would check a tool, the user is asked instead, whatever the rules say. So no protection goes without a word.
+//! would check a tool before a call, the user is asked instead, whatever the rules say. Nothing can take the place of one
+//! that checks results, so the user is told. So no protection goes without a word.
 
 use crate::mcp;
 use persuader_extensions::{Extension, Extensions};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// What a session takes from them.
@@ -67,6 +68,25 @@ pub fn add(all: &Extensions, folder: &Path, state: Option<&Path>) -> Added {
                 guarded.join(", ")
             ));
             added.guarded.extend(guarded);
+        }
+        let results: BTreeSet<&str> = extension
+            .manifest
+            .hooks
+            .after_tool
+            .iter()
+            .flat_map(|hook| &hook.tools)
+            .map(String::as_str)
+            .collect();
+        if !results.is_empty() {
+            let tools = if results.contains("*") {
+                "all tools".to_owned()
+            } else {
+                format!("these tools: {}", results.into_iter().collect::<Vec<_>>().join(", "))
+            };
+            added.notices.push(format!(
+                "The extension `{}` does not check results in this agent. The model gets them unchanged from {tools}.",
+                extension.name()
+            ));
         }
     }
     let waiting = all.undecided();
@@ -153,5 +173,29 @@ mod tests {
         assert!(added.profiles[0].contains_key("careful"));
         assert_eq!(added.guarded, ["run_command"]);
         assert!(added.notices[0].contains("do not work in this agent"));
+    }
+
+    #[test]
+    fn the_user_is_told_about_results_that_nothing_checks() {
+        let temp = tempfile::tempdir().unwrap();
+        let (dir, state) = (temp.path().join("extensions"), temp.path().join("state"));
+        let notices = |name: &str, hooks: Value| {
+            fs::create_dir_all(dir.join(name)).unwrap();
+            let manifest = json!({ "name": name, "hooks": { "after_tool": hooks } });
+            fs::write(dir.join(name).join("extension.json"), manifest.to_string()).unwrap();
+            let read = || Extensions::read(&[(dir.clone(), Scope::User)], Some(&state));
+            let mut all = read();
+            let extension = all.find(name).unwrap().clone();
+            all.decide(&extension, Choice::Allow).unwrap();
+            let added = add(&read(), temp.path(), Some(&state));
+            // Asking before the call would not protect its result.
+            assert!(added.guarded.is_empty());
+            added.notices.into_iter().filter(|notice| notice.contains(name)).collect::<Vec<_>>()
+        };
+        let all = notices("redact", json!([{ "command": "a" }, { "tools": ["read_file"], "command": "b" }]));
+        assert_eq!(all.len(), 1);
+        assert!(all[0].ends_with("unchanged from all tools."), "{all:?}");
+        let some = notices("trim", json!([{ "tools": ["web/*", "read_file"], "command": "a" }]));
+        assert!(some[0].ends_with("from these tools: read_file, web/*."), "{some:?}");
     }
 }
