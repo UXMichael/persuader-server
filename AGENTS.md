@@ -59,7 +59,7 @@ crates/persuader-package/
 crates/persuader-runs/
                       runs workflows, for the workbench and other programs; the server itself runs nothing: engine.rs along the
                       lines with adk-graph, steps.rs an agent per step, tools.rs the boards of the project for an
-                      agent, pictures.rs attachments it can look at, places.rs and worktrees.rs Git worktrees, run.rs a run and
+                      agent, pictures.rs attachments it can look at, places.rs and worktrees.rs Git worktrees, trial.rs tries a workflow out without agents, run.rs a run and
                       its file, store.rs all runs on a computer, source.rs requests to the server, claims/ works off runs that wait on a server (job.rs one run from the claim to the
                       end, computer.rs the computer of a user as a runner for them alone). What a program has of its
                       own comes through `Surroundings`
