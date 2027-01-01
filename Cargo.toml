@@ -51,7 +51,7 @@ rust-embed = { version = "8", optional = true }
 self-replace = "1"
 semver = "1"
 # Certificates of the system: a company's Keycloak often has its own CA.
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls"] }
 # Stays at 1: version 2 stems German and English differently, but the database keeps hashes of the stems. Documents that
 # are already there would no longer be found by keywords.
 rust-stemmers = "1"
