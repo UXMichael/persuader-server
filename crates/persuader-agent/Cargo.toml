@@ -22,3 +22,4 @@ persuader-boards = { path = "../../core/crates/persuader-boards" }
 # Plays the model in the tests of the agent of persuader-adk.
 adk-model = { version = "=3.1.0", default-features = false }
 tempfile = "3"
+tokio = { version = "1", features = ["net", "rt-multi-thread"] }
