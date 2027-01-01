@@ -26,7 +26,7 @@ use persuader_models::price::Tokens;
 use persuader_models::usage::{Record, Usage};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::JoinSet;
@@ -369,46 +369,15 @@ what you write, can look at the same files, and remembers earlier requests. Memb
     }
 
     fn count(&self, actor: &Actor<'_>, usage: &adk_core::UsageMetadata) {
-        let number = |count: i32| u64::try_from(count).unwrap_or(0);
-        let tokens = Tokens {
-            input: number(usage.prompt_token_count),
-            output: number(usage.candidates_token_count),
-            cache_read: usage.cache_read_input_token_count.map_or(0, number),
-            cache_write: usage.cache_creation_input_token_count.map_or(0, number),
-        };
-        let cost = actor.model.price.as_ref().map(|price| price.cost(tokens));
-        lock(&self.used).add(&Usage {
-            requests: 1,
-            prompt_tokens: tokens.input,
-            completion_tokens: tokens.output,
-            cached_tokens: tokens.cache_read,
-            cost,
-            unpriced: u64::from(cost.is_none()),
-            estimated: 0,
-        });
+        let tokens = tokens_of(usage);
         if actor.leads() {
             *lock(&self.gate.updates.context) = tokens.input + tokens.output;
         }
-        if let Some(log) = &self.usage_log {
-            let folder = &self.gate.root;
-            let record = Record {
-                time: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                project: persuader_config::main_checkout(folder)
-                    .unwrap_or_else(|| folder.clone())
-                    .display()
-                    .to_string(),
-                session: Some(self.id.clone()),
-                model: actor.model.name.clone(),
-                prompt_tokens: tokens.input,
-                completion_tokens: tokens.output,
-                cached_tokens: tokens.cache_read,
-                cost,
-                estimated: false,
-            };
-            if let Err(error) = record.append(log) {
-                eprintln!("{error:#}");
-            }
-        }
+        let folder = &self.gate.root;
+        let project = persuader_config::main_checkout(folder).unwrap_or_else(|| folder.clone());
+        let project = project.display().to_string();
+        let used = record(actor.model, tokens, self.usage_log.as_deref(), &project, Some(&self.id));
+        lock(&self.used).add(&used);
     }
 
     fn direct(
@@ -421,6 +390,52 @@ what you write, can look at the same files, and remembers earlier requests. Memb
     ) -> Arc<dyn Tool> {
         let schema = json!({ "type": "object", "properties": properties, "required": required });
         Arc::new(Direct { name, description, schema, gate: Arc::clone(&self.gate), run: Box::new(run) })
+    }
+}
+
+pub fn tokens_of(usage: &adk_core::UsageMetadata) -> Tokens {
+    let number = |count: i32| u64::try_from(count).unwrap_or(0);
+    Tokens {
+        input: number(usage.prompt_token_count),
+        output: number(usage.candidates_token_count),
+        cache_read: usage.cache_read_input_token_count.map_or(0, number),
+        cache_write: usage.cache_creation_input_token_count.map_or(0, number),
+    }
+}
+
+/// What a request has cost, which also goes to the `log` if there is one.
+pub fn record(
+    model: &Model,
+    tokens: Tokens,
+    log: Option<&Path>,
+    project: &str,
+    session: Option<&str>,
+) -> Usage {
+    let cost = model.price.as_ref().map(|price| price.cost(tokens));
+    if let Some(log) = log {
+        let record = Record {
+            time: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            project: project.to_owned(),
+            session: session.map(str::to_owned),
+            model: model.name.clone(),
+            prompt_tokens: tokens.input,
+            completion_tokens: tokens.output,
+            cached_tokens: tokens.cache_read,
+            cost,
+            estimated: false,
+        };
+        if let Err(error) = record.append(log) {
+            eprintln!("{error:#}");
+        }
+    }
+    Usage {
+        requests: 1,
+        prompt_tokens: tokens.input,
+        completion_tokens: tokens.output,
+        cached_tokens: tokens.cache_read,
+        cost,
+        unpriced: u64::from(cost.is_none()),
+        estimated: 0,
     }
 }
 
@@ -469,14 +484,14 @@ impl Tool for Direct {
 
 /// What the user already sees of an event: parts of it come first, and then all of it again.
 #[derive(Default)]
-struct Shown {
+pub struct Shown {
     event: String,
     text: String,
     thought: String,
 }
 
 impl Shown {
-    fn next<'a>(before: &mut String, now: &'a str, partial: bool) -> &'a str {
+    pub fn next<'a>(before: &mut String, now: &'a str, partial: bool) -> &'a str {
         if partial {
             before.push_str(now);
             return now;
@@ -488,7 +503,7 @@ impl Shown {
     }
 }
 
-fn said(error: adk_core::AdkError) -> anyhow::Error {
+pub fn said(error: adk_core::AdkError) -> anyhow::Error {
     anyhow!("{}", error.message)
 }
 

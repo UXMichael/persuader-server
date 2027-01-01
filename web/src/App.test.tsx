@@ -590,3 +590,23 @@ test("a form of an agent is filled in in the browser", async () => {
   await user.click(send);
   await waitFor(() => expect(fake.calls).toContainEqual(["POST /api/v1/questions/q2/answer", { values: { days: 3 } }]));
 });
+
+test("a schedule is paused in the browser", async () => {
+  const schedule = {
+    id: "h1", workflow_id: "w1", user_id: "1", user: "Ada", task: "", days: [1], time: "07:30", time_zone: "Europe/Berlin",
+    next_at: DATE, last_at: null, problem: "", workflow_version: 1, outdated: false,
+  };
+  const workflow = { id: "w1", name: "Weekly report", description: "", version: 1, definition: { format: 1, steps: [], lines: [] } };
+  const project = { id: "x1", name: "Portal" };
+  fake.routes["GET /api/v1/projects"] = () => ({ body: [project] });
+  fake.routes["GET /api/v1/questions"] = () => ({ body: [] });
+  fake.routes["GET /api/v1/projects/x1/workflows"] = () => ({
+    body: { project, work: true, agents: [], workflows: [workflow], runs: [], runners: [], schedules: [schedule] },
+  });
+  fake.routes["POST /api/v1/schedules/h1/pause"] = () => ({ status: 204 });
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Workflows" }));
+  const list = within(await screen.findByRole("list", { name: "Schedules" }));
+  await user.click(list.getByRole("button", { name: /Pause/ }));
+  await waitFor(() => expect(fake.calls).toContainEqual(["POST /api/v1/schedules/h1/pause", undefined]));
+});

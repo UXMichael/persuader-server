@@ -1,6 +1,6 @@
 [package]
 name = "persuader-adk"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "An agent on ADK-Rust that runs inside of the program that uses it and speaks ACP"
 license = "Apache-2.0"
@@ -39,5 +39,7 @@ uuid = { version = "1", features = ["v4"] }
 which = "8"
 
 [dev-dependencies]
+# Plays the model.
+adk-model = { version = "=3.1.0", default-features = false }
 tempfile = "3"
 tokio = { version = "1", features = ["net", "rt-multi-thread"] }

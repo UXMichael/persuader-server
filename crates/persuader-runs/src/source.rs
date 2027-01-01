@@ -85,17 +85,19 @@ struct Found {
 }
 
 #[derive(Deserialize)]
-struct Entry<T> {
-    id: Uuid,
-    name: String,
-    definition: T,
+pub(crate) struct Entry<T> {
+    pub id: Uuid,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub definition: T,
     version: i64,
 }
 
 #[derive(Deserialize)]
 pub(crate) struct InProject {
-    agents: Vec<Entry<Agent>>,
-    workflows: Vec<Entry<Workflow>>,
+    pub agents: Vec<Entry<Agent>>,
+    pub workflows: Vec<Entry<Workflow>>,
 }
 
 /// What the server has of a workflow.

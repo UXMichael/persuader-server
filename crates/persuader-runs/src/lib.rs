@@ -1,12 +1,14 @@
 //! Runs workflows of agents that a persuader-server keeps, for the workbench and other programs. `engine.rs` goes along the
 //! lines, `steps.rs` lets agents of `persuader-adk` work, `tools.rs` gives them the boards of the project, `places.rs` keeps those apart that
 //! change files, `run.rs` holds a run and its file, `store.rs` all runs on this computer, `source.rs` talks to the server, `claims/` works off
-//! runs that wait there, `trial.rs` tries a workflow out with answers of the user instead of agents.
+//! runs that wait there, `trial.rs` tries a workflow out with answers of the user instead of agents, `draft.rs` lets a model
+//! propose one.
 //!
 //! What a program has of its own comes through [`Surroundings`]. Nothing here answers a question of an agent: that is up
 //! to whoever hears the [`run::News`].
 
 pub mod claims;
+pub mod draft;
 pub mod engine;
 #[cfg(test)]
 mod engine_tests;

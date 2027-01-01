@@ -100,6 +100,12 @@ persuader-runs: engine.rs follows the lines -> steps.rs, one agent per step -> p
 `trial.rs` goes through a workflow without any agent: the user gives the answers in their place and sees the way it takes
 and what each agent would be told. It uses the same `engine.rs`, asks no model and keeps nothing.
 
+`draft.rs` lets a model propose a workflow, or a change of one, from what the user wishes in words. The workflows and agents
+it reads come from others, so it asks the model directly (`Chat` of `persuader-adk`): without an agent, tools, files or MCP
+servers, the model can only answer. The answer is a simple JSON, which becomes a workflow here, with the same checks as
+everywhere; the model hears what is wrong and may correct it twice. Nothing is saved: the program shows the proposal with
+the new agents and what they may do, and the user takes it over or not. A proposal never names an MCP server.
+
 `persuader-adk` is the agent itself. Each of its tool calls goes through `gate.rs`, which applies the rules of the
 user or asks. The workbench uses the same crate for its chats.
 
