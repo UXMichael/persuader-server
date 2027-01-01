@@ -70,7 +70,7 @@ pub struct Session {
 }
 
 /// The config files for a folder, and the folder with that of the user.
-fn layers(options: &Options, folder: &Path) -> Result<(Vec<ConfigLayer>, PathBuf)> {
+pub fn layers(options: &Options, folder: &Path) -> Result<(Vec<ConfigLayer>, PathBuf)> {
     if let Some(own) = &options.config {
         let file = config_file_in(own);
         let layers = if file.is_file() {

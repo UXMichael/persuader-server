@@ -10,6 +10,7 @@
 
 mod approvals;
 mod board;
+mod chat;
 pub mod documents;
 mod extensions;
 mod folders;
@@ -30,6 +31,8 @@ mod undo;
 mod updates;
 
 pub use adk_core::Llm;
+pub use chat::Chat;
+pub use persuader_models::usage::Usage;
 
 use anyhow::{Context, Result};
 use rpc::{Connection, INVALID_PARAMS, METHOD_NOT_FOUND, RESOURCE_NOT_FOUND, RpcError};

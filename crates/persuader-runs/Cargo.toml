@@ -1,6 +1,6 @@
 [package]
 name = "persuader-runs"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 description = "Runs workflows of agents that a persuader-server keeps"
 license = "Apache-2.0"
@@ -18,6 +18,8 @@ base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 # Makes pictures at work items small enough for an agent, see src/pictures.rs.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+# Asks a model without an agent, see src/draft.rs.
+persuader-adk = { path = "../persuader-adk" }
 persuader-agent = { path = "../persuader-agent" }
 persuader-client = { path = "../persuader-client" }
 persuader-workflows = { path = "../persuader-workflows" }
@@ -35,4 +37,3 @@ tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 # Plays the model in the test of a step with the agent of persuader-adk.
 adk-model = { version = "=3.1.0", default-features = false }
-persuader-adk = { path = "../persuader-adk" }

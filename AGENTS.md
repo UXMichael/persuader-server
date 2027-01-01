@@ -48,7 +48,7 @@ src/                  the server (axum)
   store.rs, store/    all SQL, written once for all databases
   tests.rs            whole requests, each test with a database of its own
 crates/persuader-adk/  the agent on ADK-Rust that runs inside of a program, for the workbench, workflows and the runner: session.rs a chat,
-                      talk.rs one answer, gate.rs each tool call (rules, questions), tools/, model.rs, mcp.rs, team.rs and board.rs (AI
+                      talk.rs one answer, chat.rs a model without agent and tools, gate.rs each tool call (rules, questions), tools/, model.rs, mcp.rs, team.rs and board.rs (AI
                       Teams on local boards), profiles.rs, extensions.rs, memory.rs (notes), documents.rs (search in documents)
 crates/persuader-agent/
                       starts it and speaks the client side of ACP with it; `fake.rs` stands in for it in tests (feature `fake`)
@@ -60,8 +60,8 @@ crates/persuader-package/
 crates/persuader-runs/
                       runs workflows, for the workbench and other programs; the server itself runs nothing: engine.rs along the
                       lines with adk-graph, steps.rs an agent per step, tools.rs the boards of the project for an
-                      agent, pictures.rs attachments it can look at, places.rs and worktrees.rs Git worktrees, trial.rs tries a workflow out without agents, run.rs a run and
-                      its file, store.rs all runs on a computer, source.rs requests to the server, claims/ works off runs that wait on a server (job.rs one run from the claim to the
+                      agent, pictures.rs attachments it can look at, places.rs and worktrees.rs Git worktrees, trial.rs tries a workflow out without agents,
+                      draft.rs (+ draft.txt, its prompt) lets a model propose one, run.rs a run and its file, store.rs all runs on a computer, source.rs requests to the server, claims/ works off runs that wait on a server (job.rs one run from the claim to the
                       end, computer.rs the computer of a user as a runner for them alone). What a program has of its
                       own comes through `Surroundings`
 crates/persuader-runner/
@@ -149,6 +149,8 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   `Caller::is_person`.
 - Neither the server, a runner nor the workbench may need the command line tool persuader: nothing here builds, packs or starts it. Only
   crates and the config schema come from `core/`. [docs/architecture.md](docs/architecture.md) says who does what.
+- A model that proposes a workflow (`draft.rs` of persuader-runs) reads what others have written: it gets no tool, and its proposal
+  counts only once the user has taken it over.
 - Every tool call of an agent goes through `Gate` in `crates/persuader-adk/src/gate.rs`. What it reads from a project can only make the
   rules stricter. What an extension would check with a hook asks the user instead, because hooks do not run here.
 - Whoever starts a run on a runner does not operate it. What reaches its computer is missing for the agent, never only
