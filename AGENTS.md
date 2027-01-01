@@ -11,6 +11,9 @@ Zum entwickeln wird ein Keycloak als docker container verwendet.
 
 # Guidance for agents
 
+Read first how the parts work together: [docs/server.md](docs/server.md) for the server, [docs/architecture.md](docs/architecture.md)
+for which program has which task. Keep both true when you change what they describe.
+
 ## Layout
 
 ```

@@ -1,5 +1,8 @@
 # Architecture: who does what
 
+How each program works inside: [server.md](server.md) for the server, and
+[docs/architecture.md](https://github.com/UXMichael/persuader-workbench/blob/main/docs/architecture.md) of persuader-workbench for the client.
+
 Three programs, each of which works without the others:
 
 | Program | Repository | What it is |
