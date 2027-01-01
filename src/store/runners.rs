@@ -95,6 +95,8 @@ pub struct NewJob<'a> {
     pub user: Uuid,
     /// The computer of the user that shall run it; without one any runner of the project does.
     pub computer: Option<Uuid>,
+    /// That starts it in place of the user.
+    pub schedule: Option<Uuid>,
     pub project: Uuid,
     pub workflow: Uuid,
     pub version: i64,
@@ -244,6 +246,21 @@ async fn drop_questions(transaction: &mut Transaction, run: Uuid) -> db::Result<
     Ok(())
 }
 
+pub(super) async fn insert_run(transaction: &mut Transaction, new: NewJob<'_>) -> db::Result<Uuid> {
+    const RUN: &str = "INSERT INTO workflow_runs
+                           (id, user_id, workflow_id, workflow_version, revision, state, records, task, started_at)
+                       VALUES ($1, $2, $3, $4, 1, 'running', $5, $6, $7)";
+    const JOB: &str =
+        "INSERT INTO workflow_jobs (run_id, project_id, wanted, definitions, lapses, runner_id, schedule_id)
+                       VALUES ($1, $2, $3, $4, 0, $5, $6)";
+    let NewJob { user, computer, schedule, project, workflow, version, task, plan } = new;
+    let id = Uuid::new_v4();
+    let records = Value::Array(vec![]);
+    transaction.execute(RUN, values![id, user, workflow, version, records, task, Utc::now()]).await?;
+    transaction.execute(JOB, values![id, project, Wanted::Run, plan, computer, schedule]).await?;
+    Ok(id)
+}
+
 /// Brings a run that no runner has to the state that the user wants.
 async fn settle(transaction: &mut Transaction, run: Uuid, job: &Locked) -> db::Result<()> {
     match (job.wanted, job.state) {
@@ -383,19 +400,8 @@ impl Store {
 
     /// A new run that waits for a runner.
     pub async fn queue_run(&self, new: NewJob<'_>) -> ApiResult<Uuid> {
-        const RUN: &str = "INSERT INTO workflow_runs
-                               (id, user_id, workflow_id, workflow_version, revision, state, records, task, started_at)
-                           VALUES ($1, $2, $3, $4, 1, 'running', $5, $6, $7)";
-        const JOB: &str =
-            "INSERT INTO workflow_jobs (run_id, project_id, wanted, definitions, lapses, runner_id)
-                           VALUES ($1, $2, $3, $4, 0, $5)";
-        let NewJob { user, computer, project, workflow, version, task, plan } = new;
-        let id = Uuid::new_v4();
         let mut transaction = self.db.begin().await?;
-        let records = Value::Array(vec![]);
-        let run = values![id, user, workflow, version, records, task, Utc::now()];
-        transaction.execute(RUN, run).await?;
-        transaction.execute(JOB, values![id, project, Wanted::Run, plan, computer]).await?;
+        let id = insert_run(&mut transaction, new).await?;
         self.commit(transaction).await?;
         Ok(id)
     }

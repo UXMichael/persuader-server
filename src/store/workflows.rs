@@ -80,6 +80,8 @@ pub struct RunnerState {
     /// Where the result is; both "" as long as nothing was changed.
     pub repository: String,
     pub branch: String,
+    /// Whether a schedule has started it.
+    pub scheduled: bool,
 }
 
 /// A run as a tool sends it.
@@ -159,6 +161,7 @@ impl RunnerState {
             problem: row.get("problem")?,
             repository: row.get("repository")?,
             branch: row.get("branch")?,
+            scheduled: row.get::<Option<Uuid>>("schedule_id")?.is_some(),
         }))
     }
 }
@@ -190,7 +193,7 @@ const WORKFLOW: &str =
                         LEFT JOIN users u ON u.id = v.author_id";
 const RUN: &str =
     "SELECT r.id, r.workflow_id, r.workflow_version, r.user_id, u.name AS user_name, r.revision,
-                       r.state, r.task, r.started_at, r.updated_at, j.run_id AS job_id, j.wanted, j.leased_until, j.problem,
+                       r.state, r.task, r.started_at, r.updated_at, j.run_id AS job_id, j.wanted, j.leased_until, j.problem, j.schedule_id,
                        j.repository, j.branch, COALESCE(n.label, n.name) AS runner_name
                    FROM workflow_runs r
                    LEFT JOIN users u ON u.id = r.user_id
@@ -415,6 +418,7 @@ pub(super) async fn forget_user(transaction: &mut Transaction, user: Uuid) -> db
         // Nobody could answer their questions.
         "UPDATE workflow_runs SET state = 'cancelled', revision = revision + 1
          WHERE user_id = $1 AND state NOT IN ('done', 'cancelled') AND id IN (SELECT run_id FROM workflow_jobs)",
+        "DELETE FROM workflow_schedules WHERE user_id = $1",
         "UPDATE workflow_versions SET author_id = NULL WHERE author_id = $1",
         "UPDATE workflow_runs SET user_id = NULL WHERE user_id = $1",
     ] {

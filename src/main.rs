@@ -19,6 +19,7 @@ mod pm2;
 mod profiles;
 mod projects;
 mod runners;
+mod schedules;
 mod secret;
 mod settings;
 mod setup;
@@ -147,6 +148,8 @@ async fn main() -> Result<()> {
     let (live, boards) = (app.live.clone(), store.clone());
     tokio::spawn(async move { live.run(&boards).await });
 
+    tokio::spawn(schedules::run(app.clone()));
+
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("could not listen on {listen}"))?;
@@ -216,6 +219,7 @@ fn router(app: App) -> Router {
         .merge(units::router())
         .merge(workflows::router())
         .merge(runners::router())
+        .merge(schedules::router())
         .merge(live::router())
         .merge(knowledge::router())
         .merge(extensions::router())
