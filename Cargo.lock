@@ -3958,32 +3958,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gcp_auth"
-version = "0.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "18f9bcf606e12e33b5579de69ea3703e2e1a5bbadea0efa7b7f168337fd08b66"
-dependencies = [
- "async-trait",
- "base64 0.23.1",
- "bytes",
- "http",
- "http-body-util",
- "hyper",
- "hyper-rustls",
- "hyper-util",
- "jiff 1.2.0",
- "ring",
- "rustls",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "thiserror 2.0.30",
- "tokio",
- "tracing",
- "url",
-]
-
-[[package]]
 name = "gdk"
 version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4606,22 +4580,6 @@ dependencies = [
  "rustls-native-certs",
  "tokio",
  "tokio-rustls",
- "tower-service",
-]
-
-[[package]]
-name = "hyper-tls"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70206fc6890eaca9fde8a0bf71caa2ddfc9fe045ac9e5c70df101a7dbde866e0"
-dependencies = [
- "bytes",
- "http-body-util",
- "hyper",
- "hyper-util",
- "native-tls",
- "tokio",
- "tokio-native-tls",
  "tower-service",
 ]
 
@@ -6391,44 +6349,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
-name = "liter-llm"
-version = "3.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c8ec168b58787b2981e06305d2c28f774d2eac8cc2a5492126d473b0e6112326"
-dependencies = [
- "arc-swap",
- "async-trait",
- "base64 0.23.1",
- "bytes",
- "dashmap",
- "futures-core",
- "gcp_auth",
- "getrandom 0.3.4",
- "getrandom 0.4.4",
- "hex",
- "http",
- "httpdate",
- "ipnet",
- "memchr",
- "percent-encoding",
- "pin-project-lite",
- "regex",
- "reqwest 0.13.6",
- "rust_decimal",
- "rustls",
- "secrecy",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "thiserror 2.0.30",
- "tokio",
- "tokio-util",
- "tracing",
- "url",
- "web-time",
-]
-
-[[package]]
 name = "litrs"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7763,11 +7683,10 @@ checksum = "df202b0b0f5b8e389955afd5f27b007b00fb948162953f1db9c70d2c7e3157d7"
 
 [[package]]
 name = "persuader-adk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "adk-agent",
  "adk-core",
- "adk-model",
  "adk-runner",
  "adk-session",
  "adk-tool",
@@ -7778,7 +7697,6 @@ dependencies = [
  "futures",
  "htmd",
  "ignore",
- "liter-llm",
  "persuader-boards",
  "persuader-config",
  "persuader-extensions",
@@ -7874,15 +7792,18 @@ dependencies = [
 
 [[package]]
 name = "persuader-models"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
+ "adk-core",
+ "adk-model",
  "anyhow",
  "chrono",
- "liter-llm",
+ "futures",
  "persuader-config",
  "reqwest 0.13.6",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -7948,7 +7869,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server"
-version = "0.29.1"
+version = "0.30.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -8002,7 +7923,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server-desktop"
-version = "0.29.1"
+version = "0.30.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -8981,13 +8902,11 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-rustls",
- "hyper-tls",
  "hyper-util",
  "js-sys",
  "log",
  "mime",
  "mime_guess",
- "native-tls",
  "percent-encoding",
  "pin-project-lite",
  "quinn",
@@ -8999,7 +8918,6 @@ dependencies = [
  "serde_urlencoded",
  "sync_wrapper",
  "tokio",
- "tokio-native-tls",
  "tokio-rustls",
  "tokio-util",
  "tower",

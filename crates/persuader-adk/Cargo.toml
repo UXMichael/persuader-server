@@ -1,6 +1,6 @@
 [package]
 name = "persuader-adk"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "An agent on ADK-Rust that runs inside of the program that uses it and speaks ACP"
 license = "Apache-2.0"
@@ -11,7 +11,6 @@ publish = false
 # The agent, its loop, models, sessions and MCP. All at the version of adk-graph in persuader-runs.
 adk-agent = { version = "=3.1.0", default-features = false }
 adk-core = { version = "=3.1.0", default-features = false }
-adk-model = { version = "=3.1.0", default-features = false, features = ["anthropic", "gemini", "openai"] }
 adk-runner = { version = "=3.1.0", default-features = false }
 adk-session = { version = "=3.1.0", default-features = false }
 adk-tool = { version = "=3.1.0", default-features = false, features = ["http-transport", "mcp"] }
@@ -22,12 +21,11 @@ htmd = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 futures = "0.3"
 ignore = "0.4"
-# Knows the providers: addresses, and the variables with their keys.
-liter-llm = "3"
 persuader-boards = { path = "../../core/crates/persuader-boards" }
 persuader-config = { path = "../../core/crates/persuader-config" }
 persuader-extensions = { path = "../../core/crates/persuader-extensions" }
-persuader-models = { path = "../../core/crates/persuader-models" }
+# Connects the models, and knows the providers.
+persuader-models = { path = "../../core/crates/persuader-models", features = ["connect"] }
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
 rmcp = { version = "3.17", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }

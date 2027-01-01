@@ -355,7 +355,7 @@ what you write, can look at the same files, and remembers earlier requests. Memb
             cache_read: usage.cache_read_input_token_count.map_or(0, number),
             cache_write: usage.cache_creation_input_token_count.map_or(0, number),
         };
-        let cost = actor.model.price.as_ref().and_then(|price| price.cost(tokens));
+        let cost = actor.model.price.as_ref().map(|price| price.cost(tokens));
         lock(&self.used).add(&Usage {
             requests: 1,
             prompt_tokens: tokens.input,
