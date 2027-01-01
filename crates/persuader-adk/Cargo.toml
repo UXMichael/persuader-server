@@ -1,6 +1,6 @@
 [package]
 name = "persuader-adk"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "An agent on ADK-Rust that runs inside of the program that uses it and speaks ACP"
 license = "Apache-2.0"
@@ -26,6 +26,8 @@ persuader-config = { path = "../../core/crates/persuader-config" }
 persuader-extensions = { path = "../../core/crates/persuader-extensions" }
 # Connects the models, and knows the providers.
 persuader-models = { path = "../../core/crates/persuader-models", features = ["connect"] }
+# The format of forms.
+persuader-workflows = { path = "../persuader-workflows" }
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
 rmcp = { version = "3.17", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }

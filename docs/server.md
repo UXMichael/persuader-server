@@ -86,7 +86,10 @@ The server keeps the drawing of a workflow and the records of its runs. Who runs
 
 A claimed run is leased for 60 seconds and renewed all the time. When the program vanishes, the run becomes free, and
 each claim has a new token, so the one before cannot write any more. Questions of an agent go to the user who started
-the run (`workflow_questions`); nobody else answers them.
+the run (`workflow_questions`); nobody else answers them. There are three
+kinds: an approval is a step of the workflow and waits for days, a permission is a tool call, and a form
+(`ask_user` of `persuader-adk`) has fields and choices. Permissions and forms end with the process of the agent. The
+server checks a form and each answer with `Form` of `persuader-workflows`.
 
 ```
 persuader-runs: engine.rs follows the lines -> steps.rs, one agent per step -> persuader-agent (ACP in memory) -> persuader-adk

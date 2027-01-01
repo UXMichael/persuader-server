@@ -101,6 +101,11 @@ impl Gate {
         Arc::clone(&lock(&self.approvals))
     }
 
+    /// Whether the user does not want the agent to have the tool.
+    pub fn hides(&self, tool: &str) -> bool {
+        self.rules().hides(tool)
+    }
+
     /// What the user has allowed for the session was meant for the rules before.
     pub fn set_rules(&self, rules: Approvals) {
         *lock(&self.approvals) = Arc::new(rules);

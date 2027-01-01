@@ -7,9 +7,11 @@
 //! [`Workflow::gaps`] finds what is still missing before it can run; people may save it and go on later.
 
 mod agent;
+mod form;
 mod run;
 
 pub use agent::*;
+pub use form::*;
 pub use run::*;
 
 use serde::{Deserialize, Serialize};

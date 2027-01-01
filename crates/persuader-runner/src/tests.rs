@@ -37,6 +37,8 @@ struct Said {
     /// What the user answers at once.
     reply: Option<Value>,
     lost: bool,
+    /// The server does not know forms.
+    old: bool,
 }
 
 type Shared = Arc<Mutex<Said>>;
@@ -50,6 +52,9 @@ async fn answer(State(said): State<Shared>, method: Method, uri: Uri, body: Byte
         return StatusCode::UNAUTHORIZED.into_response();
     }
     match what.as_str() {
+        "POST /questions" if said.old && body["kind"] == "form" => {
+            return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+        }
         "POST /questions" => {
             if let Some(reply) = said.reply.take() {
                 let mut question = body;
@@ -186,6 +191,30 @@ async fn a_question_of_an_agent_gets_the_answer_of_the_user() {
     assert_eq!(stage.last_state(), "waiting");
     let records = stage.sent("PUT ").last().unwrap()["records"].clone();
     assert!(records[0]["result"].as_str().unwrap().contains("allow_once"), "{records}");
+}
+
+#[tokio::test]
+async fn a_form_of_an_agent_is_filled_in_by_the_user_if_the_server_knows_forms() {
+    for (old, reply, said) in [
+        (false, json!({ "values": { "tag": true } }), r#"{"tag":true}"#),
+        (false, json!({ "values": null }), "null"),
+        (true, json!({}), "null"),
+    ] {
+        let stage = stage("forms", &[]).await;
+        {
+            let mut answers = stage.said.lock().unwrap();
+            (answers.old, answers.reply) = (old, Some(reply));
+        }
+        stage.work(claimed(json!({}), json!([]), json!([]))).await;
+        let asked = stage.sent("POST /questions");
+        assert_eq!(
+            (&asked[0]["kind"], &asked[0]["question"]["form"]["title"]),
+            (&json!("form"), &json!("Release"))
+        );
+        assert_eq!(stage.last_state(), "waiting");
+        let records = stage.sent("PUT ").last().unwrap()["records"].clone();
+        assert!(records[0]["result"].as_str().unwrap().ends_with(said), "{records}");
+    }
 }
 
 #[tokio::test]

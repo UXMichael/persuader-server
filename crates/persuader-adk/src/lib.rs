@@ -13,6 +13,7 @@ mod board;
 pub mod documents;
 mod extensions;
 mod folders;
+mod form;
 mod gate;
 mod mcp;
 pub mod memory;
@@ -44,10 +45,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 pub const NAME: &str = "persuader-adk";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROTOCOL_VERSION: u64 = 1;
-const MODES: [(&str, &str, &str); 2] = [
-    ("code", "Code", "The agent changes files"),
-    ("ask", "Ask", "Answer questions without editing files"),
-];
+const MODES: [(&str, &str, &str); 2] =
+    [("code", "Code", "The agent changes files"), ("ask", "Ask", "Answer questions without editing files")];
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -61,10 +60,12 @@ pub struct Tools {
     pub commands: bool,
     /// Reads web pages.
     pub fetch: bool,
+    /// Asks the user with a form, see [`persuader_workflows::Form`]. It reaches nobody but them.
+    pub forms: bool,
 }
 
 impl Tools {
-    pub const ALL: Self = Self { files: true, commands: true, fetch: true };
+    pub const ALL: Self = Self { files: true, commands: true, fetch: true, forms: true };
 }
 
 impl Options {

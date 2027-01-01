@@ -48,6 +48,7 @@ pub enum Wanted {
 pub enum Kind {
     Approval,
     Permission,
+    Form,
 }
 
 /// An answer of the user.

@@ -438,7 +438,7 @@ project any more), `cost`, `unanswered`, or a text.
 | `GET /api/v1/projects/<id>/workflows` | also has the `runners` of the project, whether they are `online`, and their `repository` |
 | `POST /api/v1/workflows/<id>/runs` | starts a run on a runner, with the `version` the user has seen and the `task` |
 | `POST /api/v1/runs/<id>/pause`, `/resume`, `/cancel` | |
-| `GET /api/v1/questions`, `POST .../<id>/answer` | open questions to the user; an answer has the `option` of a permission, or `approved` and `note` |
+| `GET /api/v1/questions`, `POST .../<id>/answer` | open questions to the user; an answer has the `option` of a permission, `approved` and `note`, or the `values` of a form by the ids of its parts (null: not filled in) |
 
 | Request of a runner | |
 |---|---|

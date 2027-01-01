@@ -7683,7 +7683,7 @@ checksum = "df202b0b0f5b8e389955afd5f27b007b00fb948162953f1db9c70d2c7e3157d7"
 
 [[package]]
 name = "persuader-adk"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "adk-agent",
  "adk-core",
@@ -7701,6 +7701,7 @@ dependencies = [
  "persuader-config",
  "persuader-extensions",
  "persuader-models",
+ "persuader-workflows",
  "regex",
  "reqwest 0.13.6",
  "rmcp",
@@ -7715,11 +7716,12 @@ dependencies = [
 
 [[package]]
 name = "persuader-agent"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "adk-model",
  "persuader-adk",
  "persuader-boards",
+ "persuader-workflows",
  "serde",
  "serde_json",
  "tempfile",
@@ -7819,7 +7821,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-runner"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -7844,7 +7846,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-runs"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "adk-graph",
  "adk-model",
@@ -7869,7 +7871,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -7923,7 +7925,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server-desktop"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -7939,7 +7941,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-workflows"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",

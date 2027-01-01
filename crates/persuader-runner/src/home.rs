@@ -206,7 +206,7 @@ impl Surroundings for Home {
     fn agent(&self, folder: &Path) -> Launch {
         let has_files = self.checkout.is_some();
         let options = Options {
-            tools: Tools { files: has_files, commands: false, fetch: self.fetch },
+            tools: Tools { files: has_files, commands: false, fetch: self.fetch, forms: true },
             config: Some(self.config.clone()),
             // A repository could have put its own there.
             project_config: false,

@@ -70,10 +70,12 @@ pub enum Wanted {
 pub enum QuestionKind {
     Approval,
     Permission,
+    /// Of an agent, see [`persuader_workflows::Form`]. Like a permission it ends with the process of the agent.
+    Form,
 }
 
 super::word!(Wanted { Run => "run", Pause => "pause", Cancel => "cancel" });
-super::word!(QuestionKind { Approval => "approval", Permission => "permission" });
+super::word!(QuestionKind { Approval => "approval", Permission => "permission", Form => "form" });
 
 /// What the token of a run opens: one project, with the rights of the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -511,7 +513,7 @@ impl Store {
                             WHERE run_id = $1 AND wanted = 'run'
                                 AND (leased_until IS NULL OR leased_until < {now})";
         // Their agents are gone.
-        const FORGET: &str = "DELETE FROM workflow_questions WHERE run_id = $1 AND kind = 'permission'";
+        const FORGET: &str = "DELETE FROM workflow_questions WHERE run_id = $1 AND kind <> 'approval'";
         let (runner, mine, values) = match claimant {
             Claimant::Runner(id) => (
                 id,
@@ -628,7 +630,7 @@ impl Store {
         const FREE: &str =
             "UPDATE workflow_jobs SET token_hash = NULL, leased_until = NULL, lapses = 0, problem = $3
                             WHERE run_id = $1 AND token_hash = $2";
-        const FORGET: &str = "DELETE FROM workflow_questions WHERE run_id = $1 AND kind = 'permission'";
+        const FORGET: &str = "DELETE FROM workflow_questions WHERE run_id = $1 AND kind <> 'approval'";
         let mut transaction = self.db.begin().await?;
         let job = lock(&mut transaction, run).await?;
         if transaction.execute(FREE, values![run, hash(token), problem]).await? == 0 {

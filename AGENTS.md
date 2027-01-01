@@ -68,7 +68,7 @@ crates/persuader-runner/
                       persuader-runs; home.rs what its agents can reach, checkout.rs the repository
                       of a project and the branch of a run
 crates/persuader-workflows/
-                      the format of agents, workflows and runs with its checks: `faults` (cannot be saved) and `gaps` (cannot
+                      the format of agents, workflows, runs and forms (form.rs) with its checks: `faults` (cannot be saved) and `gaps` (cannot
                       run yet); the workbench runs workflows with it
 desktop/              Tauri app: web/ in a window; its Rust side holds the token and sends the requests
 web/                  React interface for browser and desktop app; api.ts has all calls, locales/ its texts (DE, EN),
@@ -157,6 +157,9 @@ cd web && pnpm typecheck && pnpm test && pnpm build
 - No prompt may begin with `/`: the agent would run it as its command, without a question (`prompt` in `engine.rs`).
 - What a run has done is kept in the format of `persuader-workflows`, never in that of adk-graph, which stays pinned.
 - The workbench pins all crates of this repository at one commit.
+- A form (`crates/persuader-workflows/src/form.rs`) is written by an agent: new parts need no link, picture, button or covered
+  field, and all texts are shown as plain text. `Form::accept` checks each answer, in the client and on the server. An answer
+  is information and never allows a tool call.
 - Attachments can be long: agents get them in pieces, pictures made smaller. Never put the whole of one into a prompt.
 - Definitions of agents and workflows hold no secrets, only names of environment variables. A tool asks its user before it
   runs the MCP servers they name.
