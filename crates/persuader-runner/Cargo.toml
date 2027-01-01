@@ -1,6 +1,6 @@
 [package]
 name = "persuader-runner"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 description = "Works off runs of workflows for a persuader-server, on a computer of its own"
 license = "Apache-2.0"
@@ -12,6 +12,7 @@ anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 dotenvy = "0.15"
+persuader-adk = { path = "../persuader-adk" }
 persuader-agent = { path = "../persuader-agent" }
 persuader-config = { path = "../../core/crates/persuader-config" }
 persuader-client = { path = "../persuader-client" }

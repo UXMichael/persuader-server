@@ -1,6 +1,6 @@
 //! Whole runs with a server and an agent that only play their parts.
 
-use crate::{Options, Runner, checkout, job, server};
+use crate::{Options, Runner, checkout};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -8,6 +8,8 @@ use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use clap::Parser;
 use persuader_agent::fake;
+use persuader_client::Server;
+use persuader_runs::claims::{self, Claimed};
 use persuader_runs::worktrees::git;
 use persuader_workflows::McpServer;
 use serde_json::{Value, json};
@@ -70,8 +72,10 @@ async fn answer(State(said): State<Shared>, method: Method, uri: Uri, body: Byte
 }
 
 struct Stage {
-    runner: Runner,
+    runner: Arc<Runner>,
     said: Shared,
+    /// What the agents were started with.
+    options: Arc<Mutex<Vec<persuader_adk::Options>>>,
     _data: TempDir,
 }
 
@@ -84,24 +88,27 @@ async fn stage(behavior: &'static str, options: &[&str]) -> Stage {
     let data = tempfile::tempdir().unwrap();
     let folder = data.path().to_str().unwrap();
     let options = [&["runner", "--server", &url, "--data-dir", folder], options].concat();
-    let agent = move |folder: &Path| {
+    let started = Arc::<Mutex<Vec<_>>>::default();
+    let keep = Arc::clone(&started);
+    let agent = move |folder: &Path, options| {
+        keep.lock().unwrap().push(options);
         let mut command = fake::command("tests::fake_agent", behavior);
         // What follows is no option of the test program.
         command.current_dir(folder).arg("--");
-        command
+        command.into()
     };
     let runner = Runner {
         options: Options::parse_from(options),
-        url: url.parse().unwrap(),
+        server: Arc::new(Server::new(url.parse().unwrap(), Some("runner_1".into()), None)),
         servers: vec![],
         repositories: Default::default(),
         agent: Arc::new(agent),
     };
-    Stage { runner, said, _data: data }
+    Stage { runner: Arc::new(runner), said, options: started, _data: data }
 }
 
 /// A run of an agent, then an approval, then the agent again.
-fn claimed(agent: Value, records: Value, answers: Value) -> server::Claimed {
+fn claimed(agent: Value, records: Value, answers: Value) -> Claimed {
     let step = |id: &str, name: &str| json!({ "id": id, "name": name, "kind": "agent", "agent": AGENT, "task": name, "x": 0, "y": 0 });
     let line = |id: &str, from: &str, to: &str| json!({ "id": id, "from": from, "to": to });
     let workflow = json!({
@@ -123,9 +130,9 @@ fn claimed(agent: Value, records: Value, answers: Value) -> server::Claimed {
 }
 
 impl Stage {
-    async fn work(&self, claimed: server::Claimed) {
+    async fn work(&self, claimed: Claimed) {
         let (_stop, stopping) = watch::channel(false);
-        let work = job::work(&self.runner, claimed, stopping);
+        let work = claims::work(Arc::clone(&self.runner) as _, claimed, stopping);
         tokio::time::timeout(Duration::from_secs(60), work).await.unwrap();
         // Nothing is left on the computer.
         assert_eq!(std::fs::read_dir(self.runner.options.runs_dir()).unwrap().count(), 0);
@@ -150,6 +157,7 @@ async fn a_run_waits_for_an_approval_without_the_runner_and_goes_on_with_it() {
     assert_eq!(asked.len(), 1);
     assert_eq!((&asked[0]["kind"], &asked[0]["step"]), (&json!("approval"), &json!("ok")));
     assert_eq!(asked[0]["question"]["message"], "Is it fine?");
+    assert!(!stage.options.lock().unwrap()[0].tools.files);
     assert_eq!(stage.sent("POST /release"), [json!({ "problem": null })]);
 
     let records = stage.sent("PUT ").last().unwrap()["records"].clone();
@@ -205,7 +213,10 @@ async fn a_runner_that_stops_leaves_the_run_to_another() {
         }
         stop.send(true).unwrap();
     };
-    tokio::join!(job::work(&stage.runner, claimed(json!({}), json!([]), json!([])), stopping), end);
+    tokio::join!(
+        claims::work(Arc::clone(&stage.runner) as _, claimed(json!({}), json!([]), json!([])), stopping),
+        end
+    );
     assert_eq!(stage.last_state(), "running");
     assert_eq!(stage.sent("POST /release"), [json!({ "problem": null })]);
 }
@@ -220,7 +231,8 @@ async fn the_operator_sets_the_limits() {
     assert!(problem.contains("`files`") && stage.sent("PUT ").is_empty(), "{problem}");
 
     // Exactly this one, so another program with the same name stays out.
-    stage.runner.servers = serde_json::from_value::<Vec<McpServer>>(servers).unwrap();
+    Arc::get_mut(&mut stage.runner).unwrap().servers =
+        serde_json::from_value::<Vec<McpServer>>(servers).unwrap();
     stage.work(claimed(agent, json!([]), json!([]))).await;
     assert_eq!(stage.last_state(), "waiting");
 
@@ -236,7 +248,7 @@ async fn the_work_of_a_run_is_in_its_branch_before_the_server_hears_of_it() {
     let mut stage = stage("writes", &[]).await;
     let parent = tempfile::tempdir().unwrap();
     let (bare, repository) = checkout::tests::origin(parent.path());
-    stage.runner.repositories.insert(OTHER.parse().unwrap(), repository);
+    Arc::get_mut(&mut stage.runner).unwrap().repositories.insert(OTHER.parse().unwrap(), repository);
     stage.work(claimed(json!({}), json!([]), json!([]))).await;
     assert_eq!(stage.last_state(), "waiting");
     let named = stage.sent("PUT /branch");
@@ -246,8 +258,15 @@ async fn the_work_of_a_run_is_in_its_branch_before_the_server_hears_of_it() {
     assert!(log.starts_with("persuader Write\n"), "{log}");
     assert!(git(&bare, &["ls-tree", "--name-only", branch]).unwrap().contains("written.txt"));
 
+    // Files only because there is a checkout, and never commands or the secrets of the runner.
+    let options = stage.options.lock().unwrap()[0].clone();
+    assert!(
+        options.tools.files && !options.tools.commands && !options.tools.fetch && !options.project_config
+    );
+    assert!(options.approvals.is_some() && options.hidden.contains(&crate::home::KEY.to_owned()));
+
     // Without the repository there is nothing to go on with.
-    stage.runner.repositories.clear();
+    Arc::get_mut(&mut stage.runner).unwrap().repositories.clear();
     let mut again = claimed(json!({}), json!([]), json!([]));
     again.branch = Some(branch.to_owned());
     stage.work(again).await;
@@ -261,26 +280,11 @@ async fn a_step_whose_result_cannot_be_pushed_is_not_done() {
     let parent = tempfile::tempdir().unwrap();
     let (bare, repository) = checkout::tests::origin(parent.path());
     git(&bare, &["config", "receive.maxInputSize", "1"]).unwrap();
-    stage.runner.repositories.insert(OTHER.parse().unwrap(), repository);
+    Arc::get_mut(&mut stage.runner).unwrap().repositories.insert(OTHER.parse().unwrap(), repository);
     stage.work(claimed(json!({}), json!([]), json!([]))).await;
     let done =
         |run: &Value| run["records"].as_array().unwrap().iter().any(|record| record["state"] == "done");
     assert!(!stage.sent("PUT ").iter().any(done));
     let problem = stage.sent("POST /release").last().unwrap()["problem"].to_string();
     assert!(problem.contains("could not be pushed"), "{problem}");
-}
-
-#[tokio::test]
-async fn a_missing_agent_says_how_to_get_it() {
-    let missing = tempfile::tempdir().unwrap().path().join("persuader");
-    let error = crate::check_agent(&missing).await.unwrap_err().to_string();
-    assert!(error.contains("github.com/UXMichael/persuader") && error.contains("--persuader"), "{error}");
-}
-
-#[test]
-fn a_named_agent_is_found_from_the_folder_of_a_run() {
-    // Runs work in other folders.
-    let path = Path::new("bin").join("persuader");
-    assert_eq!(crate::named_agent(&path).unwrap(), std::env::current_dir().unwrap().join(path));
-    assert_eq!(crate::named_agent(Path::new("persuader")).unwrap(), Path::new("persuader"));
 }

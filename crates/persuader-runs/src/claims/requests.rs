@@ -1,6 +1,5 @@
 //! What a runner says to the server, see "Runners" in the README.
 
-use crate::checkout::Repositories;
 use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, Utc};
 use persuader_client::{Server, request};
@@ -8,10 +7,8 @@ use persuader_workflows::Record;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::fmt;
 use std::time::Duration;
-use url::Url;
 use uuid::Uuid;
 
 /// Shorter than the lease of a run.
@@ -31,7 +28,7 @@ pub enum Failure {
 impl fmt::Display for Failure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Lost => write!(formatter, "the server does not accept the key"),
+            Self::Lost => write!(formatter, "the server does not accept the key or the sign-in"),
             Self::Unreachable(error) => write!(formatter, "{error:#}"),
             Self::Refused(message) => write!(formatter, "{message}"),
         }
@@ -63,7 +60,7 @@ pub struct Answered {
     pub answer: Value,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Claimed {
     pub id: Uuid,
     pub token: String,
@@ -109,7 +106,11 @@ pub struct Question {
 }
 
 async fn send(server: &Server, method: &str, path: &str, body: Option<&Value>) -> Result<Value, Failure> {
-    let path = format!("/api/v1/runner/{path}");
+    send_to(server, method, &format!("runner/{path}"), body).await
+}
+
+async fn send_to(server: &Server, method: &str, path: &str, body: Option<&Value>) -> Result<Value, Failure> {
+    let path = format!("/api/v1/{path}");
     let sent = tokio::time::timeout(TIMEOUT, request(server, method, &path, body)).await;
     let answer = sent.map_err(|_| Failure::Unreachable(anyhow!("{} does not answer", server.url)))?;
     let answer = answer.map_err(Failure::Unreachable)?;
@@ -127,16 +128,14 @@ async fn send(server: &Server, method: &str, path: &str, body: Option<&Value>) -
 }
 
 fn read<T: DeserializeOwned>(body: Value) -> Result<T, Failure> {
-    let parsed = serde_json::from_value(body).context("the server speaks another version; update the runner");
+    let parsed =
+        serde_json::from_value(body).context("the server speaks another version; update this program");
     parsed.map_err(|error| Failure::Refused(format!("{error:#}")))
 }
 
-/// The next run; None when there is nothing to do.
-pub async fn claim(url: &Url, key: &str, repositories: &Repositories) -> Result<Option<Claimed>, Failure> {
-    let server = Server::new(url.clone(), Some(key.to_owned()), None);
-    let names: HashMap<_, _> = repositories.iter().map(|(project, it)| (project, it.shown())).collect();
-    let request = json!({ "version": env!("CARGO_PKG_VERSION"), "repositories": names });
-    read(send(&server, "POST", "claim", Some(&request)).await?)
+/// The next run; None when there is nothing to do. `path` is below `/api/v1/`.
+pub async fn claim(server: &Server, path: &str, request: &Value) -> Result<Option<Claimed>, Failure> {
+    read(send_to(server, "POST", path, Some(request)).await?)
 }
 
 /// The way to the server for one run.

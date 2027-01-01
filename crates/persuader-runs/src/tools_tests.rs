@@ -363,3 +363,64 @@ async fn only_the_agent_of_the_step_gets_in() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert!(tokio::net::TcpStream::connect(address).await.is_err());
 }
+
+/// The whole way: a step of a workflow, the agent on ADK, its tools for the project over HTTP, and the question to the user.
+#[tokio::test]
+async fn an_agent_at_a_step_changes_the_board_once_the_user_allows_it() {
+    use crate::steps::{Assignment, Inbox, work};
+    use adk_model::{ScriptedLlm, ScriptedResponse};
+    use persuader_agent::{AgentEvent, ClientInfo, StepAgent};
+
+    let fake = Arc::new(Fake::default());
+    let access = Access::open(fake.project(true)).await.unwrap();
+    let item = json!({ "board": "Web", "items": [{ "title": "Pay", "kind": "task" }] });
+    let model = Arc::new(ScriptedLlm::new(
+        "test",
+        [
+            ScriptedResponse::function_call("project__read_board", json!({ "board": "Web" })),
+            ScriptedResponse::function_call("project__create_items", item.clone()),
+            ScriptedResponse::function_call("project__create_items", item),
+            ScriptedResponse::text("Created."),
+        ],
+    ));
+    let folder = tempfile::tempdir().unwrap();
+    let options = persuader_adk::Options {
+        config: Some(folder.path().to_path_buf()),
+        model: Some(Arc::clone(&model) as Arc<dyn persuader_adk::Llm>),
+        ..Default::default()
+    };
+    let (servers, inbox) = (json!([access.entry()]), Inbox::default());
+    let assignment = Assignment {
+        folder: folder.path(),
+        others: &[],
+        servers: &servers,
+        mode: persuader_workflows::Mode::Ask,
+        model: None,
+        prompt: "Plan",
+        inbox: &inbox,
+    };
+    let running: Arc<Mutex<Option<Arc<StepAgent>>>> = Arc::default();
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (keep, titles) = (Arc::clone(&running), Arc::clone(&asked));
+    let answer = work(
+        options.into(),
+        ClientInfo { name: "test", version: "1.0.0" },
+        assignment,
+        move |agent| *keep.lock().unwrap() = Some(agent),
+        move |event| {
+            if let AgentEvent::Permission { id, title, .. } = event {
+                let mut titles = titles.lock().unwrap();
+                titles.push(title.clone());
+                // The first time the user says no to the new item.
+                let option = (titles.len() != 2).then_some("allow_once");
+                running.lock().unwrap().clone().unwrap().answer(*id, option).unwrap();
+            }
+        },
+    );
+    assert_eq!(answer.await.unwrap().text, "Created.");
+    assert_eq!(asked.lock().unwrap()[1..], ["Tool call: project/create_items"; 2]);
+    let calls = fake.calls.lock().unwrap();
+    assert_eq!((calls.len(), &calls[0].1["title"]), (1, &json!("Pay")));
+    let seen = serde_json::to_string(&model.requests().last().unwrap().contents).unwrap();
+    assert!(seen.contains("Sign in") && seen.contains("User declined"), "{seen}");
+}

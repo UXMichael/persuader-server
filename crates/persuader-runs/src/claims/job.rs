@@ -1,17 +1,16 @@
 //! One run from the claim until it is given back.
 //!
-//! The run goes by itself (`persuader_runs::run`). Beside it a loop brings the server what is new, renews the lease, and
+//! The run goes by itself (`crate::run`). Beside it a loop brings the server what is new, renews the lease, and
 //! carries questions and answers. Nothing here answers for the user.
 
-use crate::Runner;
-use crate::home::{Home, check_servers, remove};
-use crate::server::{Answered, Claimed, Desk, Failure, Kind, Question, Wanted};
+use super::requests::{Answered, Claimed, Desk, Failure, Kind, Question, Wanted};
+use super::{Place, Work};
+use crate::run::{Agents, Kept, News, Run};
+use crate::source::plan_of;
 use anyhow::{Context, Result};
 use chrono::Utc;
 use persuader_agent::AgentEvent;
 use persuader_client::Server;
-use persuader_runs::plan_of;
-use persuader_runs::run::{Kept, News, Persuader, Run};
 use persuader_workflows::{RecordState, RunState};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -128,7 +127,7 @@ struct Job<'a> {
     reached: Instant,
     renewed: Instant,
     stopping: &'a mut watch::Receiver<bool>,
-    home: Arc<Home>,
+    place: Arc<dyn Place>,
     /// Whether the server knows the branch with the result.
     named: bool,
 }
@@ -154,41 +153,41 @@ async fn hold<T>(desk: &Desk, work: impl Future<Output = Result<T>>) -> Result<T
     }
 }
 
-pub async fn work(runner: &Runner, claimed: Claimed, mut stopping: watch::Receiver<bool>) {
+pub async fn work(work: Arc<dyn Work>, claimed: Claimed, mut stopping: watch::Receiver<bool>) {
     let id = claimed.id;
-    let server = |claimed: &Claimed| Server::new(runner.url.clone(), Some(claimed.token.clone()), None);
+    let server = |claimed: &Claimed| Server::new(work.url().clone(), Some(claimed.token.clone()), None);
     let desk = Desk(server(&claimed));
     tracing::info!("run {id}: started for a user of project {}", claimed.project_id);
     let created = tokio::select! {
-        created = hold(&desk, Home::create(runner, &claimed, server(&claimed))) => Some(created),
+        created = hold(&desk, Arc::clone(&work).prepare(&claimed, server(&claimed))) => Some(created),
         () = async { _ = stopping.wait_for(|stop| *stop).await } => None,
     };
     let Some(created) = created else {
-        clear(runner, id);
+        work.clear(id);
         return give_back(id, &desk, None).await;
     };
-    let home = match created {
-        Ok(home) => Arc::new(home),
+    let place = match created {
+        Ok(place) => place,
         Err(Held::Lost) => {
             tracing::warn!("run {id}: lost before it began");
-            return clear(runner, id);
+            return work.clear(id);
         }
         Err(Held::Failed(error)) => {
-            clear(runner, id);
+            work.clear(id);
             // Another runner may have more luck, but not this one again and again.
             tracing::error!("run {id}: {error:#}");
             give_back(id, &desk, Some(&format!("{error:#}"))).await;
             return;
         }
     };
-    match begin(runner, &claimed, &home) {
+    let over = match begin(&*work, &claimed, &*place) {
         Ok((run, heard)) => {
             let job = Job {
                 sent: claimed.revision,
                 run,
                 desk,
                 heard,
-                max_cost: runner.options.max_cost,
+                max_cost: work.max_cost(),
                 lease: Duration::from_secs(claimed.lease_seconds),
                 permissions: HashMap::new(),
                 approvals: HashSet::new(),
@@ -196,40 +195,41 @@ pub async fn work(runner: &Runner, claimed: Claimed, mut stopping: watch::Receiv
                 reached: Instant::now(),
                 renewed: Instant::now(),
                 stopping: &mut stopping,
-                home: Arc::clone(&home),
+                place: Arc::clone(&place),
                 named: claimed.branch.is_some(),
             };
-            job.go(claimed.answers).await;
+            job.go(claimed.answers).await
         }
         Err(error) => {
             tracing::warn!("run {id}: {error:#}");
             give_back(id, &desk, Some(&format!("{error:#}"))).await;
+            false
         }
-    }
-    home.remove();
+    };
+    place.leave(over);
 }
 
 /// The run as the server has it; it does not go yet.
-fn begin(runner: &Runner, claimed: &Claimed, home: &Arc<Home>) -> Result<(Arc<Run>, Arc<Heard>)> {
+fn begin(work: &dyn Work, claimed: &Claimed, place: &dyn Place) -> Result<(Arc<Run>, Arc<Heard>)> {
     let plan = plan_of(claimed.plan.clone(), claimed.workflow_id)?;
     plan.check()?;
-    check_servers(&plan, &runner.servers)?;
+    work.check(&plan)?;
     let models = plan.agents.values().filter_map(|agent| agent.definition.model.clone());
     let kept = Kept {
         id: claimed.id,
-        server: runner.url.clone(),
+        server: work.url().clone(),
         user_id: claimed.user_id,
         user: claimed.user.clone(),
         project: Some(claimed.project_id),
         workflow: claimed.workflow_id,
         version: claimed.workflow_version,
-        replaced: models.filter(|model| !runner.options.models.contains(model)).collect(),
+        replaced: models.filter(|model| work.replaces(model)).collect(),
         plan,
         task: claimed.task.clone(),
-        workspace: home.folder(),
-        folder: home.folder(),
+        workspace: place.workspace(),
+        folder: place.folder(),
         // Then each step is committed there.
-        worktree: home.checkout.as_ref().map(|_| home.folder()),
+        worktree: place.worktree(),
         // It rests until the answers are in.
         state: RunState::Paused,
         records: claimed.records.clone(),
@@ -246,13 +246,9 @@ fn begin(runner: &Runner, claimed: &Claimed, home: &Arc<Home>) -> Result<(Arc<Ru
         let heard = Arc::clone(&heard);
         Arc::new(move |news| heard.hear(news))
     };
-    let surroundings: Arc<Home> = Arc::clone(home);
-    let run = Run::open(&home.runs(), home.worktrees(), kept, Arc::new(Persuader(surroundings)), tell)?;
+    let agents = Arc::new(Agents(place.surroundings()));
+    let run = Run::open(&place.runs(), place.worktrees(), kept, agents, tell)?;
     Ok((run.context("the run is open twice")?, heard))
-}
-
-fn clear(runner: &Runner, run: Uuid) {
-    remove(&runner.options.runs_dir().join(run.to_string()));
 }
 
 /// Tries for a moment; otherwise the lease ends by itself.
@@ -267,7 +263,8 @@ async fn give_back(id: Uuid, desk: &Desk, problem: Option<&str>) {
 }
 
 impl Job<'_> {
-    async fn go(mut self, answers: Vec<Answered>) {
+    /// Returns whether nobody will go on with the run.
+    async fn go(mut self, answers: Vec<Answered>) -> bool {
         let id = self.run.id;
         self.take(answers);
         let end = match self.over_budget() {
@@ -284,8 +281,8 @@ impl Job<'_> {
         let kept = self.run.kept();
         let (draft, problem) = match &end {
             End::Lost => {
-                tracing::warn!("run {id}: lost; another runner goes on with it");
-                return;
+                tracing::warn!("run {id}: lost; somebody else goes on with it");
+                return false;
             }
             End::Rests => (kept.draft(), kept.problem.clone()),
             End::Problem(problem) => (kept.draft(), Some(problem.clone())),
@@ -301,15 +298,16 @@ impl Job<'_> {
             // What the server hears is done has to be in the branch.
             match self.push().await {
                 Ok(()) => {}
-                Err(Held::Lost) => return,
+                Err(Held::Lost) => return false,
                 Err(Held::Failed(error)) => {
                     let problem = format!("the result could not be pushed: {error:#}");
                     tracing::warn!("run {id}: {problem}");
-                    return give_back(id, &self.desk, Some(&problem)).await;
+                    give_back(id, &self.desk, Some(&problem)).await;
+                    return false;
                 }
             }
             match self.desk.save(&draft).await {
-                Err(Failure::Lost) => return,
+                Err(Failure::Lost) => return false,
                 Err(failure) => tracing::warn!("run {id}: its end could not be saved: {failure}"),
                 Ok(()) => {}
             }
@@ -322,6 +320,7 @@ impl Job<'_> {
             }
             give_back(id, &self.desk, problem.as_deref()).await;
         }
+        kept.state.is_over()
     }
 
     fn over_budget(&self) -> bool {
@@ -406,21 +405,23 @@ impl Job<'_> {
 
     /// Brings the commits of the steps to the branch of the run.
     async fn push(&mut self) -> Result<(), Held> {
-        let Some(checkout) = &self.home.checkout else { return Ok(()) };
+        let place = &self.place;
         hold(&self.desk, async {
-            let mut pushed = checkout.push().await;
+            let mut pushed = place.push().await;
             for wait in [1, 5] {
                 if pushed.is_ok() {
                     break;
                 }
                 tokio::time::sleep(Duration::from_secs(wait)).await;
-                pushed = checkout.push().await;
+                pushed = place.push().await;
             }
             pushed
         })
         .await?;
-        if !self.named && checkout.is_there() {
-            match self.desk.name_branch(&checkout.repository(), &checkout.branch).await {
+        if !self.named
+            && let Some((repository, branch)) = place.branch()
+        {
+            match self.desk.name_branch(&repository, &branch).await {
                 Ok(()) => self.named = true,
                 Err(Failure::Lost) => return Err(Held::Lost),
                 // The branch is there, so the work is not lost.

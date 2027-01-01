@@ -41,7 +41,7 @@ pub struct Worktree {
     /// What the agent is to do; `None` for tasks that only have a title.
     description: Option<String>,
     /// `None` when no branch is checked out.
-    branch: Option<String>,
+    pub(crate) branch: Option<String>,
 }
 
 /// What a worktree holds that the project does not have.
@@ -63,6 +63,17 @@ pub struct State {
     ignored_count: usize,
     /// Stands for all of this; [`remove`] asks for it.
     token: String,
+}
+
+impl State {
+    /// Whether removing the worktree loses nothing but the folder: also nothing that Git ignores.
+    pub(crate) fn is_clean(&self) -> bool {
+        self.file_count == 0 && self.ignored_count == 0 && self.loose_commits == 0
+    }
+
+    pub(crate) fn token(&self) -> &str {
+        &self.token
+    }
 }
 
 /// Runs git in `dir` and returns its output.

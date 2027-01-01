@@ -1,4 +1,4 @@
-//! A stand-in for `persuader --acp` in tests, also in those of other crates (feature `fake`). A test binary starts itself
+//! A process that stands in for the agent in tests, also in those of other crates (feature `fake`). A test binary starts itself
 //! again: it needs a test that only calls [`run`], and [`command`] gets the path of that test.
 
 use serde_json::{Value, json};
@@ -13,7 +13,6 @@ pub fn run() {
     let Ok(behavior) = std::env::var(FAKE) else {
         return;
     };
-    let version = if behavior == "old" { "0.7.9" } else { "9.0.0" };
     // The test harness has written to this line already.
     println!();
     let mut prompt = Value::Null;
@@ -86,7 +85,7 @@ pub fn run() {
             }
             "initialize" => json!({
                 "protocolVersion": 1,
-                "agentInfo": {"name": "persuader", "version": version},
+                "agentInfo": {"name": "fake", "version": "9.0.0"},
                 "agentCapabilities": {
                     "loadSession": behavior == "stored" || behavior == "folders",
                     "sessionCapabilities": {"list": {}, "delete": {}},

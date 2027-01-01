@@ -1,14 +1,13 @@
-//! An agent works at a step: an unchanged `persuader --acp`, with the user's config, rules and tools. Its questions go
-//! to the window; nothing here answers them.
+//! An agent works at a step: that of `persuader-adk`, inside of this program, with the user's config, rules and tools. Its
+//! questions go to the window; nothing here answers them.
 
 use crate::engine::Answer;
-use persuader_agent::{AgentEvent, ClientInfo, StepAgent};
+use persuader_agent::{AgentEvent, ClientInfo, Launch, StepAgent};
 use persuader_workflows::{McpServer, Mode, Transport};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use tokio::process::Command;
 use tokio::sync::mpsc;
 
 /// The ACP `mcpServers` for the servers of an agent. `variable` gives the user's environment variables.
@@ -136,9 +135,10 @@ fn is_notice(text: &str) -> bool {
     text.starts_with("\n\n> ") && text.ends_with('\n')
 }
 
-/// The access to the project is on this computer. Where a proxy is set with a variable, the agent would send the
-/// requests for it there, with the token.
-pub fn without_proxy(mut command: Command) -> Command {
+/// The access to the project is on this computer. Where a proxy is set with a variable, an agent that is a program of its
+/// own would send the requests for it there, with the token.
+pub fn without_proxy(launch: Launch) -> Launch {
+    let Launch::Program(mut command) = launch else { return launch };
     let set = |name: &str| std::env::var(name).ok().filter(|value| !value.trim().is_empty());
     if ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"].iter().any(|name| set(name).is_some()) {
         let mut hosts = set("NO_PROXY").or(set("no_proxy")).unwrap_or_default();
@@ -146,7 +146,7 @@ pub fn without_proxy(mut command: Command) -> Command {
         command.env("NO_PROXY", &hosts);
         command.env("no_proxy", &hosts);
     }
-    command
+    command.into()
 }
 
 /// A message of the user to the agent of a step.
@@ -259,7 +259,7 @@ pub struct Assignment<'a> {
 /// Starts an agent, lets it answer, also to what the user writes meanwhile, and ends it. `on_start` gets it as soon as the process runs, so that it can be
 /// stopped and answered from outside; `on_event` hears all it does.
 pub async fn work(
-    command: Command,
+    launch: Launch,
     client_info: ClientInfo,
     assignment: Assignment<'_>,
     on_start: impl FnOnce(Arc<StepAgent>),
@@ -267,7 +267,7 @@ pub async fn work(
 ) -> Result<Answer, String> {
     let Assignment { folder, others, servers, mode, model, prompt, inbox } = assignment;
     let (sender, mut events) = mpsc::unbounded_channel();
-    let agent = Arc::new(StepAgent::launch(command, client_info, folder, move |event| {
+    let agent = Arc::new(StepAgent::launch(launch, client_info, folder, move |event| {
         on_event(&event);
         let _ = sender.send(event);
     })?);
@@ -343,8 +343,8 @@ mod tests {
         fake::run();
     }
 
-    fn fake_agent(behavior: &str) -> Command {
-        fake::command("steps::tests::fake_agent_process", behavior)
+    fn fake_agent(behavior: &str) -> Launch {
+        fake::command("steps::tests::fake_agent_process", behavior).into()
     }
 
     fn program(env: &[&str]) -> McpServer {

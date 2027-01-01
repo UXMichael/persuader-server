@@ -1,12 +1,10 @@
 //! Works off runs of workflows for a persuader-server, also while the computers of its users are off.
 //!
-//! `server.rs` speaks with the server, `job.rs` works off one run with the crate persuader-runs, `home.rs` says what its
+//! How it speaks with the server and works off a run is in `claims/` of the crate persuader-runs. `home.rs` says what its
 //! agents can reach, `checkout.rs` brings the files of a project and takes the result to a branch. The runner keeps nothing: the server has all of a run, so another runner can go on with it.
 
 mod checkout;
 mod home;
-mod job;
-mod server;
 #[cfg(test)]
 mod tests;
 
@@ -14,20 +12,18 @@ use anyhow::{Context, Result, ensure};
 use checkout::Repositories;
 use clap::Parser;
 use home::KEY;
+use persuader_client::Server;
+use persuader_runs::claims::{self, Claimed, Failure, Place, Work};
+use persuader_runs::engine::{Boxed, Plan};
 use persuader_workflows::McpServer;
-use server::Failure;
+use serde_json::json;
+use std::collections::HashMap;
 use std::fs::{self, File};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::{Semaphore, watch};
-use tokio::task::JoinSet;
+use tokio::sync::watch;
 use url::Url;
-
-/// How often the server is asked for work.
-const ASK: Duration = Duration::from_secs(5);
-/// After it did not answer, or does not know the key.
-const PATIENCE: Duration = Duration::from_secs(30);
+use uuid::Uuid;
 
 /// Works off runs of agent workflows for a persuader-server. An administrator creates the runner there and gets its key,
 /// which belongs into the environment variable PERSUADER_RUNNER_KEY or a file `.env`.
@@ -39,14 +35,10 @@ pub struct Options {
     server: String,
 
     /// Folder of the runner. What you set up is in `agent/` inside of it: `.persuader.conf.json` and `models.json` with
-    /// the model, as for persuader itself, `mcp-servers.json` with the MCP servers that agents may use, and
+    /// the model, as for persuader, `mcp-servers.json` with the MCP servers that agents may use, and
     /// `repositories.json` with the Git repositories of projects.
     #[arg(long, env = "PERSUADER_RUNNER_DATA_DIR", default_value = "runner-data")]
     data_dir: PathBuf,
-
-    /// The agent [default: `persuader` next to this program, or the one on the PATH].
-    #[arg(long, env = "PERSUADER_RUNNER_AGENT")]
-    persuader: Option<PathBuf>,
 
     /// How many runs it works off at the same time. A run that waits for an answer to an agent counts, one that waits
     /// for an approval does not.
@@ -80,7 +72,8 @@ impl Options {
 /// What all runs share.
 struct Runner {
     options: Options,
-    url: Url,
+    /// With the key.
+    server: Arc<Server>,
     servers: Vec<McpServer>,
     repositories: Repositories,
     agent: home::Agent,
@@ -113,12 +106,7 @@ async fn main() -> Result<()> {
     }
     let servers = home::allowed_servers(&options.agent_dir().join("mcp-servers.json"))?;
     let repositories = checkout::repositories(&options.agent_dir().join("repositories.json"))?;
-    let program = match &options.persuader {
-        Some(path) => named_agent(path)?,
-        None => persuader_agent::program(),
-    };
-    check_agent(&program).await?;
-    let agent: home::Agent = Arc::new(move |folder| persuader_agent::command(&program, folder, None));
+    let agent: home::Agent = Arc::new(|_, options| options.into());
 
     let (stop, stopping) = watch::channel(false);
     tokio::spawn(async move {
@@ -127,29 +115,10 @@ async fn main() -> Result<()> {
         let _ = stop.send(true);
     });
     tracing::info!("runner {} for {url}", env!("CARGO_PKG_VERSION"));
-    serve(Arc::new(Runner { options, url, servers, repositories, agent }), &key, stopping).await;
-    Ok(())
-}
-
-/// The agent as `--persuader` names it. A path counts from here, not from the folder of a run. A name alone is one on the PATH.
-fn named_agent(path: &Path) -> Result<PathBuf> {
-    if path.components().count() == 1 && !path.is_file() {
-        return Ok(path.to_owned());
-    }
-    Ok(std::path::absolute(path)?)
-}
-
-async fn check_agent(program: &Path) -> Result<()> {
-    let answer = tokio::process::Command::new(program).arg("--version").env_remove(KEY).output().await;
-    let answer = answer.with_context(|| {
-        format!(
-            "could not start the agent {}. It is a program of its own, from https://github.com/UXMichael/persuader: put it \
-             next to persuader-runner or on the PATH, or name it with --persuader",
-            program.display()
-        )
-    })?;
-    ensure!(answer.status.success(), "{} is no persuader", program.display());
-    tracing::info!("agent: {}", String::from_utf8_lossy(&answer.stdout).trim());
+    let parallel = options.parallel;
+    let server = Arc::new(Server::new(url, Some(key), None));
+    claims::serve(Arc::new(Runner { options, server, servers, repositories, agent }), parallel, stopping)
+        .await;
     Ok(())
 }
 
@@ -169,56 +138,40 @@ async fn interrupted() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-/// Asks for runs until it shall stop, and then waits until all are given back.
-async fn serve(runner: Arc<Runner>, key: &str, mut stopping: watch::Receiver<bool>) {
-    let free = Arc::new(Semaphore::new(runner.options.parallel));
-    let mut jobs = JoinSet::new();
-    let mut was_fine = true;
-    loop {
-        while jobs.try_join_next().is_some() {}
-        let next = async {
-            let place = Arc::clone(&free).acquire_owned().await;
-            (server::claim(&runner.url, key, &runner.repositories).await, place)
-        };
-        // A claim that is on its way when the runner stops has its run given back by the end of the lease.
-        let (claimed, place) = tokio::select! {
-            next = next => next,
-            _ = stopping.wait_for(|stop| *stop) => break,
-        };
-        let wait = match claimed {
-            Ok(Some(claimed)) => {
-                was_fine = true;
-                let (runner, stopping) = (Arc::clone(&runner), stopping.clone());
-                jobs.spawn(async move {
-                    let _place = place;
-                    job::work(&runner, claimed, stopping).await;
-                });
-                continue;
-            }
-            Ok(None) => {
-                if !std::mem::replace(&mut was_fine, true) {
-                    tracing::info!("the server answers again");
-                }
-                ASK
-            }
-            Err(failure) => {
-                if std::mem::take(&mut was_fine) {
-                    match failure {
-                        Failure::Lost => {
-                            tracing::error!(
-                                "the key is not valid, or an administrator has blocked the runner"
-                            )
-                        }
-                        other => tracing::warn!("{other}"),
-                    }
-                }
-                PATIENCE
-            }
-        };
-        tokio::select! {
-            () = tokio::time::sleep(wait) => {}
-            _ = stopping.wait_for(|stop| *stop) => break,
-        }
+impl Work for Runner {
+    fn url(&self) -> &Url {
+        &self.server.url
     }
-    while jobs.join_next().await.is_some() {}
+
+    fn claim(&self) -> Boxed<Result<Option<Claimed>, Failure>> {
+        let names: HashMap<_, _> =
+            self.repositories.iter().map(|(project, it)| (project, it.shown())).collect();
+        let request = json!({ "version": env!("CARGO_PKG_VERSION"), "repositories": names });
+        let server = Arc::clone(&self.server);
+        Box::pin(async move { claims::claim(&server, "runner/claim", &request).await })
+    }
+
+    fn check(&self, plan: &Plan) -> Result<()> {
+        home::check_servers(plan, &self.servers)
+    }
+
+    fn replaces(&self, model: &str) -> bool {
+        !self.options.models.iter().any(|allowed| allowed == model)
+    }
+
+    fn max_cost(&self) -> Option<f64> {
+        self.options.max_cost
+    }
+
+    fn prepare(self: Arc<Self>, claimed: &Claimed, server: Server) -> Boxed<Result<Arc<dyn Place>>> {
+        let claimed = claimed.clone();
+        Box::pin(async move {
+            let home = home::Home::create(&self, &claimed, server).await?;
+            Ok(Arc::new(home::Given(Arc::new(home))) as Arc<dyn Place>)
+        })
+    }
+
+    fn clear(&self, run: Uuid) {
+        home::remove(&self.options.runs_dir().join(run.to_string()));
+    }
 }

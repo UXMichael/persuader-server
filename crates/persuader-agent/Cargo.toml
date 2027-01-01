@@ -1,8 +1,8 @@
 [package]
 name = "persuader-agent"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-description = "Runs `persuader --acp` and speaks the client side of ACP"
+description = "Runs an agent, that of persuader-adk or `persuader --acp`, and speaks the client side of ACP"
 license = "Apache-2.0"
 repository = "https://github.com/UXMichael/persuader-server"
 publish = false
@@ -12,6 +12,13 @@ publish = false
 fake = []
 
 [dependencies]
+persuader-adk = { path = "../persuader-adk" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+
+[dev-dependencies]
+persuader-boards = { path = "../../core/crates/persuader-boards" }
+# Plays the model in the tests of the agent of persuader-adk.
+adk-model = { version = "=3.1.0", default-features = false }
+tempfile = "3"

@@ -5,7 +5,7 @@
 
 use crate::Surroundings;
 use crate::engine::Plan;
-use crate::run::{Kept, News, Persuader, Run, Worker};
+use crate::run::{Agents, Kept, News, Run, Worker};
 use crate::source::{self, Fetched, Me};
 use crate::{lock, text, worktrees};
 use anyhow::{Context, Result, ensure};
@@ -55,7 +55,7 @@ struct Dirs {
 impl Runs {
     /// Nothing is known before [`Self::serve`].
     pub fn new(surroundings: Arc<dyn Surroundings>) -> Self {
-        Self::with(Arc::new(Persuader(Arc::clone(&surroundings))), surroundings)
+        Self::with(Arc::new(Agents(Arc::clone(&surroundings))), surroundings)
     }
 
     fn with(worker: Arc<dyn Worker>, surroundings: Arc<dyn Surroundings>) -> Self {
@@ -106,6 +106,11 @@ impl Runs {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn open_for_tests(&self, state: &Path) {
+        self.open(state);
+    }
+
     fn dirs(&self) -> Result<&Dirs> {
         self.0.dirs.get().context("the runs are not loaded yet")
     }
@@ -128,6 +133,11 @@ impl Runs {
             lock(&self.0.runs).insert(run.id, Arc::clone(run));
         }
         Ok(run)
+    }
+
+    /// Fails if the plan has an MCP server that the user has not allowed on this computer yet.
+    pub fn check_servers(&self, plan: &Plan) -> Result<()> {
+        check_allowed(&self.dirs()?.allowed, plan, &[])
     }
 
     pub fn all(&self) -> Vec<Arc<Run>> {
