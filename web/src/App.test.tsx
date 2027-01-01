@@ -568,3 +568,25 @@ test("the questions of workflows are answered in the browser", async () => {
   const answer = ["POST /api/v1/questions/q1/answer", { approved: true, note: "" }];
   await waitFor(() => expect(fake.calls).toContainEqual(answer));
 });
+
+test("a form of an agent is filled in in the browser", async () => {
+  const form = { title: "How?", parts: [{ component: "TextField", id: "days", label: "Days", variant: "number", required: true }] };
+  fake.routes["GET /api/v1/projects"] = () => ({ body: [] });
+  fake.routes["GET /api/v1/questions"] = () => ({
+    body: [
+      {
+        id: "q2", run_id: "s1", workflow_id: "w1", workflow: "Plan", project_id: "x1", project: "Portal",
+        step: "a", round: 1, asked_at: DATE, kind: "form", question: { form, agent: null },
+      },
+    ],
+  });
+  fake.routes["POST /api/v1/questions/q2/answer"] = () => ({ status: 204 });
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Workflows" }));
+  await user.type(await screen.findByLabelText("Days"), "3");
+  const send = screen.getByRole("button", { name: "Send answer" });
+  // It takes a moment, so that nobody clicks without having read it.
+  await waitFor(() => expect(send).toHaveProperty("disabled", false));
+  await user.click(send);
+  await waitFor(() => expect(fake.calls).toContainEqual(["POST /api/v1/questions/q2/answer", { values: { days: 3 } }]));
+});
