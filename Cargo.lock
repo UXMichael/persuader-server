@@ -7414,7 +7414,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-runner"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -7460,7 +7460,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -7514,7 +7514,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server-desktop"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

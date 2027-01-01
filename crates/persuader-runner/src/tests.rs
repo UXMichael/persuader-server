@@ -269,3 +269,18 @@ async fn a_step_whose_result_cannot_be_pushed_is_not_done() {
     let problem = stage.sent("POST /release").last().unwrap()["problem"].to_string();
     assert!(problem.contains("could not be pushed"), "{problem}");
 }
+
+#[tokio::test]
+async fn a_missing_agent_says_how_to_get_it() {
+    let missing = tempfile::tempdir().unwrap().path().join("persuader");
+    let error = crate::check_agent(&missing).await.unwrap_err().to_string();
+    assert!(error.contains("github.com/UXMichael/persuader") && error.contains("--persuader"), "{error}");
+}
+
+#[test]
+fn a_named_agent_is_found_from_the_folder_of_a_run() {
+    // Runs work in other folders.
+    let path = Path::new("bin").join("persuader");
+    assert_eq!(crate::named_agent(&path).unwrap(), std::env::current_dir().unwrap().join(path));
+    assert_eq!(crate::named_agent(Path::new("persuader")).unwrap(), Path::new("persuader"));
+}
