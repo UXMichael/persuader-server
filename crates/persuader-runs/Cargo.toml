@@ -1,6 +1,6 @@
 [package]
 name = "persuader-runs"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 description = "Runs workflows of agents that a persuader-server keeps"
 license = "Apache-2.0"
@@ -14,7 +14,7 @@ anyhow = "1"
 # Serves an agent the tools for its project, see src/tools.rs.
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 # Attachments of work items, which the server sends as Base64.
-base64 = "0.22"
+base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 # Makes pictures at work items small enough for an agent, see src/pictures.rs.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }

@@ -1,6 +1,6 @@
 [package]
 name = "persuader-package"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "The files of an extension on their way between persuader-server and the persuader tools"
 license = "Apache-2.0"
@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-base64 = "0.22"
+base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

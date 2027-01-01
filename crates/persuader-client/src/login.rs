@@ -3,7 +3,7 @@
 use crate::{DeviceKey, Server, http, send_with_key};
 use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use rand::{TryRngCore, rngs::OsRng};
+use rand::{TryRng, rngs::SysRng};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -24,7 +24,7 @@ const PAGE: &str = "<!doctype html><meta charset=utf-8><title>persuader</title>\
 
 pub(crate) fn random() -> Result<String> {
     let mut bytes = [0u8; 32];
-    OsRng.try_fill_bytes(&mut bytes)?;
+    SysRng.try_fill_bytes(&mut bytes)?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 

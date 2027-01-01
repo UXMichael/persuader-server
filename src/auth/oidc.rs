@@ -5,12 +5,13 @@ use super::{Auth, ENTRA, Provider, Request, clean};
 use crate::store::Account;
 use anyhow::{Context, Result, anyhow};
 use openidconnect::{
-    AuthorizationCode, ClientId, ClientSecret, CsrfToken, IssuerUrl, Nonce, PkceCodeVerifier, RedirectUrl,
-    Scope, TokenResponse,
+    AuthorizationCode, ClientId, ClientSecret, CsrfToken, HttpRequest, HttpResponse, IssuerUrl, Nonce,
+    PkceCodeVerifier, RedirectUrl, Scope, TokenResponse,
     core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata},
 };
 use std::{
     collections::HashMap,
+    pin::Pin,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -33,9 +34,12 @@ impl Discovery {
         {
             return Ok(metadata);
         }
-        let metadata = CoreProviderMetadata::discover_async(IssuerUrl::new(provider.issuer())?, &auth.http)
-            .await
-            .with_context(|| format!("could not read the OpenID configuration of {}", provider.issuer()))?;
+        let metadata =
+            CoreProviderMetadata::discover_async(IssuerUrl::new(provider.issuer())?, &sender(&auth.http))
+                .await
+                .with_context(|| {
+                    format!("could not read the OpenID configuration of {}", provider.issuer())
+                })?;
         self.0
             .lock()
             .map_err(|_| anyhow!("the provider cache is broken"))?
@@ -43,6 +47,24 @@ impl Discovery {
         Ok(metadata)
     }
 }
+
+/// Sends the requests of the library, which knows only an older reqwest by itself.
+fn sender(http: &reqwest::Client) -> impl Fn(HttpRequest) -> Answer + use<> {
+    let http = http.clone();
+    move |request| {
+        let http = http.clone();
+        Box::pin(async move {
+            let mut response = http.execute(request.try_into()?).await?;
+            let (status, headers) = (response.status(), std::mem::take(response.headers_mut()));
+            let mut answer = HttpResponse::new(response.bytes().await?.into());
+            *answer.status_mut() = status;
+            *answer.headers_mut() = headers;
+            Ok(answer)
+        })
+    }
+}
+
+type Answer = Pin<Box<dyn Future<Output = reqwest::Result<HttpResponse>> + Send>>;
 
 pub async fn authorize_url(
     auth: &Auth,
@@ -83,7 +105,7 @@ pub async fn account(
     let answer = client
         .exchange_code(AuthorizationCode::new(code))?
         .set_pkce_verifier(PkceCodeVerifier::new(request.pkce_verifier.to_owned()))
-        .request_async(&auth.http)
+        .request_async(&sender(&auth.http))
         .await
         .context("the provider refused the code")?;
     let token = answer.id_token().context("the provider sent no ID token")?;

@@ -6,7 +6,7 @@ use crate::login::random;
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use p256::ecdsa::{Signature, SigningKey, signature::Signer};
-use rand::{TryRngCore, rngs::OsRng};
+use rand::{TryRng, rngs::SysRng};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use url::Url;
@@ -18,7 +18,7 @@ impl DeviceKey {
     /// Every server gets a key of its own, so that servers cannot recognise a device together.
     pub fn new() -> Result<Self> {
         let mut bytes = [0u8; 32];
-        OsRng.try_fill_bytes(&mut bytes)?;
+        SysRng.try_fill_bytes(&mut bytes)?;
         Self::from_bytes(&bytes)
     }
 
