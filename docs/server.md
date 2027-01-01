@@ -93,6 +93,9 @@ persuader-runs: engine.rs follows the lines -> steps.rs, one agent per step -> p
                                                    +-- tools.rs: boards of the project, as an MCP server for this step
 ```
 
+`trial.rs` goes through a workflow without any agent: the user gives the answers in their place and sees the way it takes
+and what each agent would be told. It uses the same `engine.rs`, asks no model and keeps nothing.
+
 `persuader-adk` is the agent itself. Each of its tool calls goes through `gate.rs`, which applies the rules of the
 user or asks. The workbench uses the same crate for its chats.
 
