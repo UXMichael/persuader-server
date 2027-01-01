@@ -488,3 +488,58 @@ async fn a_model_server_answers_in_parts_and_calls_tools() {
     assert_eq!(usage["_meta"]["persuader"]["usage"]["answer"]["promptTokens"], 20);
     slot.stop().await;
 }
+
+/// The same through HTTP, as with a server such as LM Studio.
+#[tokio::test]
+async fn a_model_behind_an_address_uses_tools_and_answers() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let call = json!({ "tool_calls": [{ "index": 0, "id": "c1", "function":
+            { "name": "read_file", "arguments": r#"{"path":"a.txt"}"# } }] });
+        let mut requests = Vec::new();
+        for (delta, finish) in [(call, "tool_calls"), (json!({ "content": "It says one." }), "stop")] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(stream.read_u8().await.unwrap());
+            }
+            let head = String::from_utf8(head).unwrap().to_lowercase();
+            let length = head.lines().find_map(|line| line.strip_prefix("content-length: ")).unwrap();
+            let mut body = vec![0; length.parse().unwrap()];
+            stream.read_exact(&mut body).await.unwrap();
+            requests.push((head, serde_json::from_slice::<Value>(&body).unwrap()));
+            let part = |delta: Value, finish: Value| {
+                let choice = json!({ "index": 0, "delta": delta, "finish_reason": finish });
+                let chunk = json!({ "id": "a", "object": "chat.completion.chunk", "created": 1, "model": "m",
+                    "choices": [choice] });
+                format!("data: {chunk}\n\n")
+            };
+            let body = part(delta, Value::Null) + &part(json!({}), json!(finish)) + "data: [DONE]\n\n";
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close";
+            let reply = format!("{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+            stream.write_all(reply.as_bytes()).await.unwrap();
+        }
+        requests
+    });
+    let llm = json!({ "base_url": url, "api_key": "secret", "temperature": 0.5, "max_retries": 0 });
+    let place = Place::new(json!({ "model": "openai/m", "llm": llm }));
+    let slot = Slot::new(CLIENT);
+    let options = Options { model: None, ..place.options(&model([])) };
+    let (_, mut events) = place.start(&slot, options, None).await;
+    let agent = slot.running().await.unwrap();
+    agent.prompt("What is in a.txt?").unwrap();
+    let (text, ..) = turn(&agent, &mut events, None).await;
+    assert_eq!(text, "It says one.");
+    slot.stop().await;
+
+    let requests = server.await.unwrap();
+    assert!(requests.iter().all(|(head, _)| head.contains("authorization: bearer secret")));
+    let (_, first) = &requests[0];
+    assert_eq!((&first["model"], &first["temperature"]), (&json!("m"), &json!(0.5)));
+    assert!(first["tools"].to_string().contains("read_file"));
+    let result = requests[1].1["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!((&result["role"], &result["tool_call_id"]), (&json!("tool"), &json!("c1")));
+    assert!(result["content"].to_string().contains("one"), "{result}");
+}
