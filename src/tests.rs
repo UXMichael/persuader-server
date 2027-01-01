@@ -2697,3 +2697,79 @@ async fn only_whoever_started_a_run_answers_its_questions() {
     let seen = read(app, &format!("/api/v1/runs/{run}"), cid).await.body;
     assert_eq!(seen["state"], "cancelled");
 }
+
+// Computers of users
+
+#[tokio::test]
+async fn a_computer_gets_only_the_runs_that_its_user_has_given_to_it() {
+    let queue = queue().await;
+    let Queue { app, admin, bob, cid, project, workflow, .. } = &queue;
+    let (desk, laptop) = (Uuid::new_v4(), Uuid::new_v4());
+    let ask = async |computer: Uuid, who: &str| {
+        let path = format!("/api/v1/computers/{computer}/claim");
+        send(app, Method::POST, &path, who, json!({ "name": "Desk", "version": "1.0.0" })).await
+    };
+    let runs = format!("/api/v1/workflows/{workflow}/runs");
+    let start = |computer: Uuid| json!({ "version": 1, "task": "", "computer": computer });
+    assert_eq!(status(app, Method::POST, &runs, bob, start(desk)).await, 400);
+
+    for computer in [desk, laptop] {
+        assert_eq!(ask(computer, bob).await.body, Value::Null);
+    }
+    let seen = read(app, &format!("{project}/workflows"), bob).await.body;
+    assert_eq!(
+        (&seen["computers"][0]["name"], &seen["computers"][0]["online"]),
+        (&json!("Desk"), &json!(true))
+    );
+    assert_eq!((seen["computers"].as_array().unwrap().len(), &seen["runners"]), (2, &json!([])));
+    // Nobody else sees them, takes their id or gives them work.
+    assert_eq!(read(app, &format!("{project}/workflows"), cid).await.body["computers"], json!([]));
+    assert_eq!(read(app, "/api/v1/runners", admin).await.body["runners"], json!([]));
+    assert_eq!(
+        status(app, Method::DELETE, &format!("/api/v1/runners/{desk}"), admin, Value::Null).await,
+        404
+    );
+    assert_eq!(ask(desk, cid).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(status(app, Method::POST, &runs, cid, start(desk)).await, 400);
+
+    let run = create(app, &runs, bob, start(desk)).await;
+    assert_eq!(queue.state(&run).await["runner"]["name"], "Desk");
+    // Neither a runner of the project nor another computer.
+    let (_, key) = runner(app, admin, "Office", project).await;
+    assert_eq!(claim(app, &key).await, Value::Null);
+    assert_eq!(ask(laptop, bob).await.body, Value::Null);
+    let claimed = ask(desk, bob).await.body;
+    assert_eq!((&claimed["id"], &claimed["user"]), (&json!(run), &json!("bob")));
+    let token = token(&claimed);
+    assert_eq!(
+        send(app, Method::POST, "/api/v1/runner/run/renew", &token, Value::Null).await.body["wanted"],
+        "run"
+    );
+    assert_eq!(status(app, Method::GET, project, &token, Value::Null).await, 200);
+    // The token of a run is none for its user.
+    assert_eq!(ask(desk, &token).await.status, StatusCode::FORBIDDEN);
+
+    // What the computer has lost waits for it, and for nobody else.
+    lose(app, &run).await;
+    assert_eq!(claim(app, &key).await, Value::Null);
+    assert_eq!(ask(desk, bob).await.body["id"], json!(run));
+
+    // Without a computer it is a run for the runners, as before.
+    let run = queue.start().await;
+    assert_eq!(ask(desk, bob).await.body, Value::Null);
+    assert_eq!(claim(app, &key).await["id"], json!(run));
+}
+
+#[tokio::test]
+async fn the_computers_go_with_their_user() {
+    let queue = queue().await;
+    let Queue { app, bob, bob_id, cid, workflow, .. } = &queue;
+    let computer = Uuid::new_v4();
+    let path = format!("/api/v1/computers/{computer}/claim");
+    let request = json!({ "name": "Desk", "version": "1" });
+    assert_eq!(status(app, Method::POST, &path, bob, request.clone()).await, 200);
+    let new = json!({ "version": 1, "computer": computer });
+    create(app, &format!("/api/v1/workflows/{workflow}/runs"), bob, new).await;
+    app.store.delete_user(*bob_id).await.unwrap();
+    assert_eq!(status(app, Method::POST, &path, cid, request).await, 200);
+}

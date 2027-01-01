@@ -2,6 +2,9 @@
 //!
 //! A runner has a run only for a short time, and extends it. When it vanishes, another one takes the run. Each claim
 //! has a new token, so what the one before still sends does not count. Whoever changes a job locks its row first.
+//!
+//! A computer of a user is a runner, too, with `user_id`. It has no key, because its user signs in, and gets only those
+//! runs that the user has given to just this computer: they have it as their runner from the beginning.
 
 use super::{State, Store, User, all, found, name_taken};
 use crate::{
@@ -26,6 +29,8 @@ const OFFLINE: Duration = Duration::seconds(90);
 const SEEN: Duration = Duration::seconds(30);
 /// A run that has lost so many runners probably makes them fail.
 const MAX_LAPSES: i64 = 3;
+/// A computer that its user has not used for so long is not offered any more.
+const FORGOTTEN: Duration = Duration::days(30);
 /// Runs that one claim tries, when others are faster.
 const CANDIDATES: usize = 10;
 pub const RUNNER_KEY: &str = "runner_";
@@ -77,8 +82,17 @@ pub struct Scope {
     pub project: Uuid,
 }
 
+/// Who asks for work.
+#[derive(Debug, Clone, Copy)]
+pub enum Claimant {
+    Runner(Uuid),
+    Computer { id: Uuid, user: Uuid },
+}
+
 pub struct NewJob<'a> {
     pub user: Uuid,
+    /// The computer of the user that shall run it; without one any runner of the project does.
+    pub computer: Option<Uuid>,
     pub project: Uuid,
     pub workflow: Uuid,
     pub version: i64,
@@ -253,7 +267,10 @@ impl Store {
         for row in self.db.query(PROJECTS, vec![]).await? {
             projects.entry(row.get("runner_id")?).or_default().push(row.get("project_id")?);
         }
-        let rows = self.db.query("SELECT * FROM runners ORDER BY lower(name), id", vec![]).await?;
+        let rows = self
+            .db
+            .query("SELECT * FROM runners WHERE user_id IS NULL ORDER BY lower(name), id", vec![])
+            .await?;
         let mut runners = all(rows, RunnerInfo::read)?;
         for info in &mut runners {
             info.projects = projects.remove(&info.runner.id).unwrap_or_default();
@@ -279,7 +296,7 @@ impl Store {
         blocked: bool,
         projects: &[Uuid],
     ) -> ApiResult<()> {
-        const SQL: &str = "UPDATE runners SET name = $2, blocked = $3 WHERE id = $1";
+        const SQL: &str = "UPDATE runners SET name = $2, blocked = $3 WHERE id = $1 AND user_id IS NULL";
         let mut transaction = self.db.begin().await?;
         found(transaction.execute(SQL, values![id, name, blocked]).await.map_err(name_taken)?)?;
         transaction.execute("DELETE FROM runner_projects WHERE runner_id = $1", values![id]).await?;
@@ -291,7 +308,7 @@ impl Store {
     /// The one before does not count any more.
     pub async fn new_runner_key(&self, id: Uuid) -> ApiResult<String> {
         let key = format!("{RUNNER_KEY}{}", random()?);
-        const SQL: &str = "UPDATE runners SET token_hash = $2 WHERE id = $1";
+        const SQL: &str = "UPDATE runners SET token_hash = $2 WHERE id = $1 AND user_id IS NULL";
         found(self.db.execute(SQL, values![id, hash(&key)]).await?)?;
         Ok(key)
     }
@@ -300,9 +317,10 @@ impl Store {
     pub async fn delete_runner(&self, id: Uuid) -> ApiResult<()> {
         const FREE: &str = "UPDATE workflow_jobs SET runner_id = NULL, token_hash = NULL, leased_until = NULL
                             WHERE runner_id = $1";
+        const DELETE: &str = "DELETE FROM runners WHERE id = $1 AND user_id IS NULL";
         let mut transaction = self.db.begin().await?;
         transaction.execute(FREE, values![id]).await?;
-        found(transaction.execute("DELETE FROM runners WHERE id = $1", values![id]).await?)?;
+        found(transaction.execute(DELETE, values![id]).await?)?;
         self.commit(transaction).await?;
         Ok(())
     }
@@ -324,20 +342,58 @@ impl Store {
 
     // For users
 
+    /// The computers of a user that can work off runs, those that do so now first.
+    pub async fn computers(&self, user: Uuid) -> Result<Vec<Runner>> {
+        const SQL: &str = "SELECT id, label, seen_at FROM runners WHERE user_id = $1 AND seen_at > $2
+                           ORDER BY seen_at DESC, id";
+        all(self.db.query(SQL, values![user, Utc::now() - FORGOTTEN]).await?, |row| {
+            Ok(Runner {
+                id: row.get("id")?,
+                name: row.get("label")?,
+                online: is_online(row.get("seen_at")?),
+                repository: String::new(),
+            })
+        })
+    }
+
+    /// Notes a computer of the user, which has chosen its id itself. Fails if the id belongs to somebody else.
+    pub async fn note_computer(&self, user: Uuid, id: Uuid, label: &str) -> ApiResult<()> {
+        const KNOWN: &str = "SELECT user_id, label FROM runners WHERE id = $1";
+        const ADD: &str = "INSERT INTO runners (id, name, token_hash, blocked, user_id, label)
+                           VALUES ($1, $2, $3, $4, $5, $6)";
+        const NAME: &str = "UPDATE runners SET label = $2 WHERE id = $1";
+        match self.db.query_one(KNOWN, values![id]).await? {
+            Some(row) if row.get::<Option<Uuid>>("user_id")? != Some(user) => {
+                return Err(ApiError::Forbidden);
+            }
+            Some(row) if row.get::<String>("label")? == label => return Ok(()),
+            Some(_) => _ = self.db.execute(NAME, values![id, label]).await?,
+            None => {
+                // Nobody knows the key, so nobody can sign in with it.
+                let key = hash(&random()?);
+                let new = values![id, id.to_string(), key, false, user, label];
+                self.db.execute(ADD, new).await.map_err(name_taken)?;
+            }
+        }
+        self.tell().await;
+        Ok(())
+    }
+
     /// A new run that waits for a runner.
     pub async fn queue_run(&self, new: NewJob<'_>) -> ApiResult<Uuid> {
         const RUN: &str = "INSERT INTO workflow_runs
                                (id, user_id, workflow_id, workflow_version, revision, state, records, task, started_at)
                            VALUES ($1, $2, $3, $4, 1, 'running', $5, $6, $7)";
-        const JOB: &str = "INSERT INTO workflow_jobs (run_id, project_id, wanted, definitions, lapses)
-                           VALUES ($1, $2, $3, $4, 0)";
-        let NewJob { user, project, workflow, version, task, plan } = new;
+        const JOB: &str =
+            "INSERT INTO workflow_jobs (run_id, project_id, wanted, definitions, lapses, runner_id)
+                           VALUES ($1, $2, $3, $4, 0, $5)";
+        let NewJob { user, computer, project, workflow, version, task, plan } = new;
         let id = Uuid::new_v4();
         let mut transaction = self.db.begin().await?;
         let records = Value::Array(vec![]);
         let run = values![id, user, workflow, version, records, task, Utc::now()];
         transaction.execute(RUN, run).await?;
-        transaction.execute(JOB, values![id, project, Wanted::Run, plan]).await?;
+        transaction.execute(JOB, values![id, project, Wanted::Run, plan, computer]).await?;
         self.commit(transaction).await?;
         Ok(id)
     }
@@ -447,8 +503,8 @@ impl Store {
         Ok(())
     }
 
-    /// The run that has waited longest among the projects of the runner.
-    pub async fn claim_run(&self, runner: Uuid, version: &str) -> Result<Option<Claim>> {
+    /// The run that has waited longest among the projects of the runner, or among those for the computer.
+    pub async fn claim_run(&self, claimant: Claimant, version: &str) -> Result<Option<Claim>> {
         const TAKE: &str = "UPDATE workflow_jobs SET
                                 lapses = lapses + CASE WHEN leased_until IS NULL THEN 0 ELSE 1 END,
                                 runner_id = $2, token_hash = $3, leased_until = $4
@@ -456,6 +512,16 @@ impl Store {
                                 AND (leased_until IS NULL OR leased_until < {now})";
         // Their agents are gone.
         const FORGET: &str = "DELETE FROM workflow_questions WHERE run_id = $1 AND kind = 'permission'";
+        let (runner, mine, values) = match claimant {
+            Claimant::Runner(id) => (
+                id,
+                "JOIN runner_projects p ON p.project_id = j.project_id
+                 LEFT JOIN runners n ON n.id = j.runner_id
+                 WHERE p.runner_id = $1 AND n.user_id IS NULL AND (j.branch IS NULL OR p.repository IS NOT NULL)",
+                values![id],
+            ),
+            Claimant::Computer { id, user } => (id, "WHERE j.runner_id = $1 AND r.user_id = $2", values![id, user]),
+        };
         self.runner_seen(runner, version).await?;
         self.settle_lost().await?;
         let sql = format!(
@@ -463,15 +529,13 @@ impl Store {
              FROM workflow_jobs j
              JOIN workflow_runs r ON r.id = j.run_id
              JOIN users u ON u.id = r.user_id
-             JOIN runner_projects p ON p.project_id = j.project_id
-             WHERE p.runner_id = $1 AND u.state = 'active' AND j.wanted = 'run'
+             {mine} AND u.state = 'active' AND j.wanted = 'run'
                  AND (j.leased_until IS NULL OR j.leased_until < {{now}})
-                 AND (j.branch IS NULL OR p.repository IS NOT NULL)
                  AND (r.state = 'running' OR r.state = 'waiting' AND EXISTS
                      (SELECT q.id FROM workflow_questions q WHERE q.run_id = j.run_id AND q.answered_at IS NOT NULL))
              ORDER BY j.queued_at, j.run_id OFFSET 0 ROWS FETCH NEXT {CANDIDATES} ROWS ONLY"
         );
-        for row in self.db.query(&sql, values![runner]).await? {
+        for row in self.db.query(&sql, values).await? {
             let run: Uuid = row.get("run_id")?;
             let token = format!("{RUN_TOKEN}{}", random()?);
             let mut transaction = self.db.begin().await?;
@@ -534,8 +598,9 @@ impl Store {
                            JOIN workflow_runs r ON r.id = j.run_id
                            JOIN users u ON u.id = r.user_id
                            JOIN runners n ON n.id = j.runner_id
-                           JOIN runner_projects p ON p.runner_id = n.id AND p.project_id = j.project_id
-                           WHERE j.token_hash = $1 AND j.leased_until > {now} AND n.blocked = $2";
+                           LEFT JOIN runner_projects p ON p.runner_id = n.id AND p.project_id = j.project_id
+                           WHERE j.token_hash = $1 AND j.leased_until > {now} AND n.blocked = $2
+                               AND (p.project_id IS NOT NULL OR n.user_id = r.user_id)";
         let Some(row) = self.db.query_one(SQL, values![hash(token), false]).await? else { return Ok(None) };
         let user = User::read(&row)?;
         let scope = Scope { run: row.get("run_id")?, project: row.get("project_id")? };
