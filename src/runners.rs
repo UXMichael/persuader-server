@@ -20,6 +20,7 @@ use crate::{
     },
     workflows::{MAX_RUN, check_run, issues, open_workflow, work_workflow},
 };
+use anyhow::Context;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, FromRequestParts, Path, State},
@@ -27,7 +28,7 @@ use axum::{
     routing::{delete, get, post, put},
 };
 use chrono::{DateTime, Utc};
-use persuader_workflows::{MAX_TEXT, Record, RunState};
+use persuader_workflows::{Form, MAX_TEXT, Record, RunState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -274,6 +275,13 @@ struct Permission {
     option: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Filled {
+    /// By the ids of the parts; null when the user does not want to fill it in.
+    values: Option<Value>,
+}
+
 fn check_answer(question: &Question, answer: Value) -> ApiResult<Value> {
     const WRONG: ApiError = ApiError::BadRequest("The answer does not fit the question.");
     match question.kind {
@@ -293,6 +301,13 @@ fn check_answer(question: &Question, answer: Value) -> ApiResult<Value> {
                 return Err(WRONG);
             }
             Ok(json!({ "option": option }))
+        }
+        QuestionKind::Form => {
+            let Filled { values } = serde_json::from_value(answer).map_err(|_| WRONG)?;
+            let form: Form = serde_json::from_value(question.question["form"].clone())
+                .context("the form of a question is damaged")?;
+            let values = values.map(|values| form.accept(&values)).transpose().map_err(|_| WRONG)?;
+            Ok(json!({ "values": values }))
         }
     }
 }
@@ -538,10 +553,17 @@ async fn release(
 async fn ask(
     State(app): State<App>,
     running: Running,
-    Json(question): Json<NewQuestion>,
+    Json(mut question): Json<NewQuestion>,
 ) -> ApiResult<StatusCode> {
     if question.step.is_empty() || question.step.len() > MAX_STEP {
         return Err(ApiError::BadRequest("The step is missing."));
+    }
+    if question.kind == QuestionKind::Form {
+        // It comes from an agent, and the pages show it to people.
+        let form = serde_json::from_value::<Form>(question.question["form"].clone()).ok();
+        let form = form.filter(|form| form.check().is_ok());
+        let form = form.ok_or(ApiError::BadRequest("The form is not valid."))?;
+        question.question["form"] = json!(form);
     }
     app.store.ask(running.scope.run, &question).await?;
     Ok(StatusCode::NO_CONTENT)

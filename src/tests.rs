@@ -2664,10 +2664,38 @@ async fn only_whoever_started_a_run_answers_its_questions() {
     let own = format!("{ask}/{}", permission["id"].as_str().unwrap());
     assert_eq!(status(app, Method::DELETE, &own, &run_token, Value::Null).await, 204);
 
+    // A form of an agent. Only one that is valid reaches the user, and only answers that fit it reach the agent.
+    let form = |parts: Value| {
+        let form = json!({ "title": "Release?", "parts": parts });
+        json!({ "id": Uuid::new_v4(), "kind": "form", "step": "a", "round": 1, "question": { "form": form } })
+    };
+    let picture = form(json!([{ "component": "Image", "url": "https://example.com/a.png" }]));
+    assert_eq!(status(app, Method::POST, ask, &run_token, picture).await, 400);
+    let way =
+        json!([{ "component": "ChoicePicker", "id": "way", "label": "Way", "options": ["Now", "Later"] }]);
+    let asked = form(way);
+    assert_eq!(status(app, Method::POST, ask, &run_token, asked.clone()).await, 204);
+    let open = read(app, "/api/v1/questions", bob).await.body;
+    assert_eq!(
+        (&open[0]["kind"], &open[0]["question"]["form"]["title"]),
+        (&json!("form"), &json!("Release?"))
+    );
+    for wrong in [json!({ "option": "allow_once" }), json!({ "values": { "way": ["Never"] } })] {
+        assert_eq!(status(app, Method::POST, &path(&asked), bob, wrong).await, 400);
+    }
+    let now = json!({ "values": { "way": ["Now"] } });
+    assert_eq!(status(app, Method::POST, &path(&asked), cid, now.clone()).await, 404);
+    assert_eq!(status(app, Method::POST, &path(&asked), bob, now.clone()).await, 204);
+    let renewed = send(app, Method::POST, renew, &run_token, Value::Null).await.body;
+    assert_eq!((&renewed["answers"][0]["kind"], &renewed["answers"][0]["answer"]), (&json!("form"), &now));
+    let own = format!("{ask}/{}", asked["id"].as_str().unwrap());
+    assert_eq!(status(app, Method::DELETE, &own, &run_token, Value::Null).await, 204);
+
     // An approval can wait without a runner. The answer puts the run back in the queue.
     let approval = question("approval", "look");
     let lost = question("permission", "a");
-    for question in [&approval, &question("approval", "look"), &lost] {
+    let lost_form = form(json!([{ "component": "CheckBox", "id": "a", "label": "A" }]));
+    for question in [&approval, &question("approval", "look"), &lost, &lost_form] {
         assert_eq!(status(app, Method::POST, ask, &run_token, question.clone()).await, 204);
     }
     assert_eq!(

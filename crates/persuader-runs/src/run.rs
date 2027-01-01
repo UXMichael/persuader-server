@@ -127,14 +127,14 @@ pub struct Activity {
     tool: Option<String>,
     /// The last ones it has called, `tool` among them.
     tools: Vec<String>,
-    /// Its questions to the user, [`AgentEvent::Permission`].
+    /// Its questions to the user, [`AgentEvent::Permission`] and [`AgentEvent::Form`].
     permissions: Vec<AgentEvent>,
     /// What the user has written to it.
     notes: Vec<Note>,
 }
 
 impl Activity {
-    /// Its questions to the user, [`AgentEvent::Permission`].
+    /// Its questions to the user, [`AgentEvent::Permission`] and [`AgentEvent::Form`].
     pub fn permissions(&self) -> &[AgentEvent] {
         &self.permissions
     }
@@ -157,7 +157,7 @@ impl Activity {
                 }
                 _ => {}
             },
-            AgentEvent::Permission { .. } => self.permissions.push(event.clone()),
+            AgentEvent::Permission { .. } | AgentEvent::Form { .. } => self.permissions.push(event.clone()),
             AgentEvent::TurnEnded { .. } | AgentEvent::Exited(_) => {
                 self.permissions.clear();
                 // It may go on with a message of the user.
@@ -166,6 +166,14 @@ impl Activity {
                 }
             }
         }
+    }
+}
+
+/// The number of a question to the user.
+pub(crate) fn question_id(event: &AgentEvent) -> Option<u64> {
+    match event {
+        AgentEvent::Permission { id, .. } | AgentEvent::Form { id, .. } => Some(*id),
+        _ => None,
     }
 }
 
@@ -447,13 +455,26 @@ impl Run {
 
     /// Answers a question of an agent; without an option it is rejected.
     pub fn answer(&self, step: &str, round: u32, id: u64, option: Option<&str>) -> Result<(), String> {
+        self.settle(step, round, id, |agent| agent.answer(id, option))
+    }
+
+    /// Answers a form of an agent; without values the user does not want to fill it in.
+    pub fn fill(&self, step: &str, round: u32, id: u64, values: Option<&Value>) -> Result<(), String> {
+        self.settle(step, round, id, |agent| agent.fill(id, values))
+    }
+
+    fn settle(
+        &self,
+        step: &str,
+        round: u32,
+        id: u64,
+        answer: impl FnOnce(&StepAgent) -> Result<(), String>,
+    ) -> Result<(), String> {
         const GONE: &str = "the agent no longer waits for this decision";
         let mut active = lock(&self.active);
         let active = active.get_mut(&(step.to_owned(), round)).ok_or(GONE)?;
-        active.agent.as_ref().ok_or(GONE)?.answer(id, option)?;
-        active.activity.permissions.retain(
-            |permission| !matches!(permission, AgentEvent::Permission { id: other, .. } if *other == id),
-        );
+        answer(active.agent.as_ref().ok_or(GONE)?)?;
+        active.activity.permissions.retain(|question| question_id(question) != Some(id));
         active.is_new = true;
         Ok(())
     }

@@ -40,6 +40,14 @@ pub fn run() {
                     continue;
                 }
                 say("Hello");
+                if behavior == "forms" {
+                    let part = json!({"component": "CheckBox", "id": "tag", "label": "Set a tag"});
+                    let params = json!({"form": {"title": "Release", "parts": [part]}, "agent": null});
+                    println!(
+                        "{}",
+                        json!({"jsonrpc": "2.0", "id": 0, "method": "_persuader/forms/fill", "params": params})
+                    );
+                }
                 if text == "ask" || behavior == "asks" {
                     let params = json!({
                         "toolCall": {"title": "Tool call: fs/read", "rawInput": {"path": "x"}},
@@ -51,6 +59,12 @@ pub fn run() {
                     );
                 }
                 prompt = request["id"].clone();
+                continue;
+            }
+            "answer" if behavior == "forms" => {
+                say(&request["result"]["values"].to_string());
+                let result = json!({"stopReason": "end_turn"});
+                println!("{}", json!({"jsonrpc": "2.0", "id": prompt, "result": result}));
                 continue;
             }
             method @ ("answer" | "session/cancel") => {

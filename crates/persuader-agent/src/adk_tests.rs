@@ -80,6 +80,7 @@ async fn turn(
                 asked.push(title);
                 agent.answer(id, answer).unwrap();
             }
+            AgentEvent::Form { .. } => panic!("no form was expected"),
             AgentEvent::TurnEnded { stop_reason, error } => {
                 assert_eq!(error, None);
                 return (text, updates, stop_reason, asked);
@@ -166,7 +167,7 @@ async fn what_is_missing_is_not_offered_to_the_model() {
     fs::write(place.project.path().join("AGENTS.md"), "SECRET RULE").unwrap();
     let model = model([call("run_command", json!({ "command": "echo x" })), ScriptedResponse::text("No.")]);
     let options = Options {
-        tools: Tools { files: false, commands: false, fetch: true },
+        tools: Tools { files: false, commands: false, fetch: true, forms: false },
         project_instructions: false,
         ..place.options(&model)
     };
@@ -181,6 +182,77 @@ async fn what_is_missing_is_not_offered_to_the_model() {
     let names: Vec<_> = request.tools.keys().cloned().collect();
     assert_eq!(names, ["update_todos"]);
     assert!(!serde_json::to_string(request).unwrap().contains("SECRET RULE"));
+    slot.stop().await;
+}
+
+/// The next form, whose agent waits for the answer.
+async fn form(events: &mut Events) -> (u64, persuader_workflows::Form) {
+    loop {
+        match next(events).await {
+            AgentEvent::Form { id, form, .. } => return (id, form),
+            AgentEvent::Update { .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_user_fills_in_a_form_whatever_the_rules_allow() {
+    // Neither of them answers in place of the user.
+    let place = Place::new(json!({ "yes-always": true, "brave": true }));
+    let parts = json!([{ "component": "ChoicePicker", "id": "way", "label": "Way", "options": ["Now", "Later"],
+        "required": true }]);
+    let secret = json!([{ "component": "TextField", "id": "a", "label": "Password" }]);
+    let asks = |parts: &Value| call("ask_user", json!({ "title": "Release?", "parts": parts }));
+    let model = model([
+        asks(&secret),
+        asks(&parts),
+        ScriptedResponse::text("Now it is."),
+        asks(&parts),
+        ScriptedResponse::text("Later then."),
+        asks(&parts),
+    ]);
+    let slot = Slot::new(CLIENT);
+    let (_, mut events) = place.start(&slot, place.options(&model), None).await;
+    let agent = slot.running().await.unwrap();
+    let heard = |at: usize| serde_json::to_string(&model.requests()[at]).unwrap();
+
+    agent.prompt("Release").unwrap();
+    let (id, shown) = form(&mut events).await;
+    assert_eq!(shown.title, "Release?");
+    assert!(heard(1).contains("must not ask for passwords"), "the first form never reached the user");
+    assert!(agent.answer(id, Some("allow_once")).is_err());
+    assert!(agent.fill(id, Some(&json!({ "way": ["Never"] }))).unwrap_err().contains("does not fit"));
+    agent.fill(id, Some(&json!({ "way": ["Now"] }))).unwrap();
+    assert!(agent.fill(id, None).is_err(), "it is answered already");
+    assert_eq!(turn(&agent, &mut events, None).await.0, "Now it is.");
+    assert!(heard(2).contains("The user has answered"), "{}", heard(2));
+
+    agent.prompt("Again").unwrap();
+    let (id, _) = form(&mut events).await;
+    agent.fill(id, None).unwrap();
+    assert_eq!(turn(&agent, &mut events, None).await.0, "Later then.");
+    assert!(heard(4).contains("closed the form without an answer"));
+
+    // A stopped turn does not wait for the form.
+    agent.prompt("Once more").unwrap();
+    let (id, _) = form(&mut events).await;
+    agent.cancel();
+    assert_eq!(turn(&agent, &mut events, None).await.2.as_deref(), Some("cancelled"));
+    assert!(agent.fill(id, None).is_err());
+    slot.stop().await;
+}
+
+#[tokio::test]
+async fn a_rule_can_take_forms_away() {
+    let place = Place::new(json!({ "approvals": { "tools": { "ask_user": "never" } } }));
+    let model = model([ScriptedResponse::text("Hi.")]);
+    let slot = Slot::new(CLIENT);
+    let (_, mut events) = place.start(&slot, place.options(&model), None).await;
+    let agent = slot.running().await.unwrap();
+    agent.prompt("Hi").unwrap();
+    turn(&agent, &mut events, None).await;
+    assert!(!model.requests()[0].tools.contains_key("ask_user"));
     slot.stop().await;
 }
 

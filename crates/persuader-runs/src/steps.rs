@@ -272,7 +272,7 @@ pub async fn work(
         while let Some(event) = events.recv().await {
             match event {
                 AgentEvent::Update { update } => talk.hear(&update),
-                AgentEvent::Permission { .. } => {}
+                AgentEvent::Permission { .. } | AgentEvent::Form { .. } => {}
                 AgentEvent::Exited(error) => return Err(error.in_words()),
                 AgentEvent::TurnEnded { error: Some(error), .. } => return Err(error),
                 AgentEvent::TurnEnded { stop_reason, .. } => {

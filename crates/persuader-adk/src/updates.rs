@@ -4,13 +4,16 @@ use crate::lock;
 use crate::rpc::Connection;
 use crate::store::Recorder;
 use crate::tools::todo::Todo;
-use serde_json::{Value, json};
+use persuader_workflows::Form;
+use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Most characters of a result that the window gets.
 const MAX_OUTPUT: usize = 10_000;
+/// Our own request beside ACP: a form for the user.
+pub const FILL: &str = "_persuader/forms/fill";
 
 pub struct Updates {
     connection: Arc<Connection>,
@@ -128,6 +131,14 @@ impl Updates {
         let outcome = &answer["outcome"];
         let option = outcome["optionId"].as_str().filter(|_| outcome["outcome"] == "selected")?;
         option.starts_with("allow").then(|| option.to_owned())
+    }
+
+    /// Lets the user fill in a form that is checked. None when they do not want to, or are gone.
+    pub async fn fill(&self, form: &Form) -> Option<Map<String, Value>> {
+        let agent = lock(&self.speaker).clone();
+        let params = json!({ "sessionId": self.session, "form": form, "agent": agent });
+        let answer = self.connection.request(FILL, params).await.ok()?;
+        form.accept(&answer["values"]).ok()
     }
 }
 

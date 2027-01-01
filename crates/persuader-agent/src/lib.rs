@@ -11,6 +11,7 @@ mod adk_tests;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 
+use persuader_workflows::Form;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -40,6 +41,9 @@ const MODEL_OPTION: &str = "model";
 /// The one with the agent profile; missing when the config has no profiles.
 pub const PROFILE_OPTION: &str = "profile";
 const METHOD_NOT_FOUND: i64 = -32601;
+const INVALID_PARAMS: i64 = -32602;
+/// `FILL` in `updates.rs` of `persuader-adk`.
+const FILL: &str = "_persuader/forms/fill";
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -144,6 +148,14 @@ pub enum AgentEvent {
         /// ACP `PermissionOption`s: `optionId`, `name` and `kind`.
         options: Value,
     },
+    /// The agent waits for the user to fill in a form, see [`Agent::fill`].
+    Form {
+        /// Unique among the questions of all kinds.
+        id: u64,
+        form: Form,
+        /// The team member that asks; null for the agent of the chat.
+        agent: Value,
+    },
     /// The answer to a prompt is complete or failed.
     TurnEnded { stop_reason: Option<String>, error: Option<String> },
     /// The agent was ready and ended without being asked to.
@@ -152,16 +164,24 @@ pub enum AgentEvent {
 
 pub type OnEvent = Arc<dyn Fn(AgentEvent) + Send + Sync>;
 
-/// A permission request the user has not decided yet.
-struct OpenPermission {
+/// A question the user has not answered yet.
+struct OpenQuestion {
     /// The agent's id of the request.
     request: Value,
-    options: Vec<String>,
+    asks: Asks,
 }
 
-/// Ids of permission requests, unique across agents: a late click can never
+enum Asks {
+    /// For one of these options.
+    Permission(Vec<String>),
+    Form(Form),
+}
+
+const GONE: &str = "the agent no longer waits for this decision";
+
+/// Ids of questions, unique across agents: a late click can never
 /// approve a request of the next agent, whose own ids start again at 0.
-static NEXT_PERMISSION: AtomicU64 = AtomicU64::new(0);
+static NEXT_QUESTION: AtomicU64 = AtomicU64::new(0);
 
 type Pending = HashMap<u64, oneshot::Sender<Result<Value, String>>>;
 
@@ -172,7 +192,7 @@ struct Client {
     /// `None` once the agent closed its side, so no request waits forever.
     pending: Mutex<Option<Pending>>,
     next_id: AtomicU64,
-    permissions: Mutex<HashMap<u64, OpenPermission>>,
+    questions: Mutex<HashMap<u64, OpenQuestion>>,
 }
 
 impl Client {
@@ -186,7 +206,7 @@ impl Client {
             out: Mutex::new(Some(out)),
             pending: Mutex::new(Some(HashMap::new())),
             next_id: AtomicU64::new(0),
-            permissions: Mutex::new(HashMap::new()),
+            questions: Mutex::new(HashMap::new()),
         });
         // Ends after `close`, which drops the writer: the agent sees the end
         // of its stdin.
@@ -230,17 +250,12 @@ impl Client {
             (Some("session/request_permission"), Some(request)) => {
                 let params = &message["params"];
                 let options = &params["options"];
-                let id = NEXT_PERMISSION.fetch_add(1, Ordering::Relaxed);
-                let open = OpenPermission {
-                    request: request.clone(),
-                    options: options
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|option| Some(option["optionId"].as_str()?.to_string()))
-                        .collect(),
-                };
-                lock(&self.permissions).insert(id, open);
+                let id = NEXT_QUESTION.fetch_add(1, Ordering::Relaxed);
+                let offered = options.as_array().into_iter().flatten();
+                let offered = offered.filter_map(|option| Some(option["optionId"].as_str()?.to_string()));
+                let asks = Asks::Permission(offered.collect());
+                let open = OpenQuestion { request: request.clone(), asks };
+                lock(&self.questions).insert(id, open);
                 on_event(AgentEvent::Permission {
                     id,
                     title: params["toolCall"]["title"].as_str().unwrap_or("Unnamed tool call").to_string(),
@@ -251,6 +266,18 @@ impl Client {
                     agent: params["toolCall"]["_meta"]["persuader"]["agent"].clone(),
                     options: options.clone(),
                 });
+            }
+            (Some(FILL), Some(request)) => {
+                let form = serde_json::from_value::<Form>(message["params"]["form"].clone());
+                let Some(form) = form.ok().filter(|form| form.check().is_ok()) else {
+                    let error = json!({ "code": INVALID_PARAMS, "message": "the form is not valid" });
+                    self.send(json!({ "jsonrpc": "2.0", "id": request, "error": error }));
+                    return;
+                };
+                let id = NEXT_QUESTION.fetch_add(1, Ordering::Relaxed);
+                let open = OpenQuestion { request: request.clone(), asks: Asks::Form(form.clone()) };
+                lock(&self.questions).insert(id, open);
+                on_event(AgentEvent::Form { id, form, agent: message["params"]["agent"].clone() });
             }
             // The app offers the agent nothing else.
             (Some(method), Some(id)) => {
@@ -283,10 +310,13 @@ impl Client {
 
     /// Answers a permission request once. Without an option it is rejected.
     fn answer(&self, id: u64, option: Option<&str>) -> Result<(), String> {
-        let mut permissions = lock(&self.permissions);
-        let open = permissions.get(&id).ok_or("the agent no longer waits for this decision")?;
+        let mut questions = lock(&self.questions);
+        let open = questions.get(&id).ok_or(GONE)?;
+        let Asks::Permission(options) = &open.asks else {
+            return Err("the agent waits for a form".to_string());
+        };
         if let Some(option) = option
-            && !open.options.iter().any(|offered| offered == option)
+            && !options.iter().any(|offered| offered == option)
         {
             return Err(format!("the agent did not offer `{option}`"));
         }
@@ -295,15 +325,28 @@ impl Client {
             None => json!({"outcome": "cancelled"}),
         };
         self.send(json!({"jsonrpc": "2.0", "id": open.request, "result": {"outcome": outcome}}));
-        permissions.remove(&id);
+        questions.remove(&id);
+        Ok(())
+    }
+
+    /// Answers a form once. Without values the user does not want to fill it in.
+    fn fill(&self, id: u64, values: Option<&Value>) -> Result<(), String> {
+        let mut questions = lock(&self.questions);
+        let open = questions.get(&id).ok_or(GONE)?;
+        let Asks::Form(form) = &open.asks else {
+            return Err("the agent waits for a permission".to_string());
+        };
+        let values = values.map(|values| form.accept(values)).transpose()?;
+        self.send(json!({ "jsonrpc": "2.0", "id": open.request, "result": { "values": values } }));
+        questions.remove(&id);
         Ok(())
     }
 
     /// Rejects what the user has not decided.
-    fn reject_open_permissions(&self) {
-        let open: Vec<u64> = lock(&self.permissions).keys().copied().collect();
+    fn reject_open_questions(&self) {
+        let open: Vec<u64> = lock(&self.questions).keys().copied().collect();
         for id in open {
-            let _ = self.answer(id, None);
+            let _ = self.answer(id, None).or_else(|_| self.fill(id, None));
         }
     }
 
@@ -551,6 +594,11 @@ impl Agent {
         self.client.answer(id, option)
     }
 
+    /// Answers a [`AgentEvent::Form`]; without values the user does not want to fill it in.
+    pub fn fill(&self, id: u64, values: Option<&Value>) -> Result<(), String> {
+        self.client.fill(id, values)
+    }
+
     /// Sends a prompt. The answer arrives as events, so its end cannot
     /// overtake the last piece of text.
     pub fn prompt(&self, text: &str) -> Result<(), String> {
@@ -571,7 +619,7 @@ impl Agent {
                 Ok(result) => (result["stopReason"].as_str().map(str::to_string), None),
                 Err(error) => (None, Some(error)),
             };
-            client.reject_open_permissions();
+            client.reject_open_questions();
             busy.store(false, Ordering::SeqCst);
             on_event(AgentEvent::TurnEnded { stop_reason, error });
         });
@@ -581,7 +629,7 @@ impl Agent {
     /// Ends the running turn; its `TurnEnded` follows.
     pub fn cancel(&self) {
         // ACP requires an answer to open permission requests.
-        self.client.reject_open_permissions();
+        self.client.reject_open_questions();
         if let Some(session) = self.session.get() {
             self.client.notify("session/cancel", json!({"sessionId": session}));
         }
@@ -695,6 +743,10 @@ impl StepAgent {
 
     pub fn answer(&self, id: u64, option: Option<&str>) -> Result<(), String> {
         self.0.client.answer(id, option)
+    }
+
+    pub fn fill(&self, id: u64, values: Option<&Value>) -> Result<(), String> {
+        self.0.client.fill(id, values)
     }
 
     /// Ends what it does at the moment and rejects its questions; [`AgentEvent::TurnEnded`] follows.

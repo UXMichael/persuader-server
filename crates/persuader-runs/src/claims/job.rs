@@ -5,7 +5,7 @@
 
 use super::requests::{Answered, Claimed, Desk, Failure, Kind, Question, Wanted};
 use super::{Place, Work};
-use crate::run::{Agents, Kept, News, Run};
+use crate::run::{Agents, Kept, News, Run, question_id};
 use crate::source::plan_of;
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -61,17 +61,20 @@ impl Heard {
     fn forget(&self, (key, number): &(Key, u64)) {
         let mut permissions = self.permissions.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(events) = permissions.get_mut(key) {
-            events.retain(|event| !matches!(event, AgentEvent::Permission { id, .. } if id == number));
+            events.retain(|event| question_id(event) != Some(*number));
         }
     }
 
     /// By step, round and the number that the agent gave them.
-    fn open(&self) -> HashMap<(Key, u64), Value> {
+    fn open(&self) -> HashMap<(Key, u64), (Kind, Value)> {
         let permissions = self.permissions.lock().unwrap_or_else(PoisonError::into_inner);
         let all = permissions.iter().flat_map(|(key, events)| events.iter().map(move |event| (key, event)));
         all.filter_map(|(key, event)| {
-            let AgentEvent::Permission { id, .. } = event else { return None };
-            Some(((key.clone(), *id), permission(event)))
+            let question = match event {
+                AgentEvent::Form { form, agent, .. } => (Kind::Form, json!({ "form": form, "agent": agent })),
+                _ => (Kind::Permission, permission(event)),
+            };
+            Some(((key.clone(), question_id(event)?), question))
         })
         .collect()
     }
@@ -96,7 +99,7 @@ fn permission(event: &AgentEvent) -> Value {
 struct Asked {
     id: Uuid,
     /// Another agent may ask something else under the same number. A yes to one thing is none to another.
-    question: Value,
+    question: (Kind, Value),
     since: Instant,
 }
 
@@ -450,9 +453,18 @@ impl Job<'_> {
             }
             let id = Uuid::new_v4();
             let (step, round) = key.0.clone();
-            let asked = question.clone();
-            self.desk.ask(&Question { id, kind: Kind::Permission, step, round, question }).await?;
-            self.permissions.insert(key, Asked { id, question: asked, since: Instant::now() });
+            let (kind, asked) = question.clone();
+            match self.desk.ask(&Question { id, kind, step, round, question: asked }).await {
+                // A server that does not know forms yet. The agent goes on as if the user had closed it.
+                Err(Failure::Refused(problem)) if kind == Kind::Form => {
+                    tracing::warn!("run {}: the server does not take forms: {problem}", self.run.id);
+                    self.heard.forget(&key);
+                    let _ = self.run.fill(&key.0.0, key.0.1, key.1, None);
+                    continue;
+                }
+                asked => asked?,
+            }
+            self.permissions.insert(key, Asked { id, question, since: Instant::now() });
         }
         for record in kept.records.iter().filter(|record| record.state == RecordState::Waiting) {
             let key = (record.step.clone(), record.round);
@@ -482,7 +494,7 @@ impl Job<'_> {
                     // Without a clear yes it is a no.
                     self.run.decide(&step, round, answer["approved"] == true, note)
                 }
-                Kind::Permission => {
+                Kind::Permission | Kind::Form => {
                     let open = self.heard.open();
                     let fits = |(key, asked): &(&(Key, u64), &Asked)| {
                         asked.id == id && open.get(*key) == Some(&asked.question)
@@ -491,7 +503,12 @@ impl Job<'_> {
                         Some(key) => {
                             self.permissions.remove(&key);
                             self.heard.forget(&key);
-                            self.run.answer(&step, round, key.1, answer["option"].as_str())
+                            if kind == Kind::Form {
+                                let values = Some(&answer["values"]).filter(|values| !values.is_null());
+                                self.run.fill(&step, round, key.1, values)
+                            } else {
+                                self.run.answer(&step, round, key.1, answer["option"].as_str())
+                            }
                         }
                         None => Err("nobody waits for the answer any more".into()),
                     }
