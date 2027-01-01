@@ -1,13 +1,13 @@
 //! Random secrets and their hashes. The database only sees the hashes.
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use rand::{TryRngCore, rngs::OsRng};
+use rand::{TryRng, rngs::SysRng};
 use sha2::{Digest, Sha256};
 
 /// 256 random bits as text for addresses, cookies and headers.
 pub fn random() -> anyhow::Result<String> {
     let mut bytes = [0u8; 32];
-    OsRng.try_fill_bytes(&mut bytes)?;
+    SysRng.try_fill_bytes(&mut bytes)?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
