@@ -373,23 +373,16 @@ app, and answers their questions there.
    ANTHROPIC_API_KEY=...
    ```
 4. Start it: `docker compose -f compose.runner.yaml up -d --build`. Without Docker, run `persuader-runner` from the
-   release in a folder with that file as `.env`; the agent `persuader` lies beside it.
+   release in a folder with that file as `.env`.
 
-Built from source, the runner has no agent beside it, because that is in the repository
-[persuader](https://github.com/UXMichael/persuader). Build it there, at the commit in `docker/runner/agent.ref` or a newer
-one, and name it:
-
-```sh
-cargo build --no-default-features --manifest-path ../persuader/Cargo.toml
-cargo run -p persuader-runner -- --server https://persuader.example.com --persuader ../persuader/target/debug/persuader
-```
+Built from source: `cargo run -p persuader-runner -- --server https://persuader.example.com`. Its agents are a part of it
+([`crates/persuader-adk`](crates/persuader-adk)), so no other program is needed.
 
 | Option | |
 |---|---|
 | `--server`, `PERSUADER_RUNNER_SERVER` | address of the server, with `https://` unless it is on the same computer |
 | `PERSUADER_RUNNER_KEY` | the key; only from the environment or `.env` |
 | `--data-dir`, `PERSUADER_RUNNER_DATA_DIR` | folder of the runner, `runner-data` by default |
-| `--persuader`, `PERSUADER_RUNNER_AGENT` | the agent, if it does not lie beside the runner |
 | `--parallel`, `PERSUADER_RUNNER_PARALLEL` | runs at the same time, 4 by default |
 | `--models`, `PERSUADER_RUNNER_MODELS` | models that agents may choose; all others are replaced by that of the config |
 | `--max-cost`, `PERSUADER_RUNNER_MAX_COST` | US dollars at which a run stops, counted after each step and only for models with known prices |
@@ -455,6 +448,25 @@ project any more), `cost`, `unanswered`, or a text.
 | `POST /api/v1/runner/run/renew` | extends the token; the answer has what the user wants (`run`, `pause`, `cancel`) and new `answers` |
 | `POST /api/v1/runner/run/release` | gives the run back, with a `problem` if it cannot go on |
 | `POST /api/v1/runner/run/questions`, `DELETE .../<id>` | asks the user, and removes a question once its answer has arrived |
+
+### Runs on your own computer
+
+The workbench is a runner for its user alone, as long as it is open, also in the background. So you can start a workflow
+in the browser for one of your computers ("On my computer"), and answer its questions wherever you are.
+
+- The workbench asks for work with your sign-in. It gets only the runs that you have started for just this computer, and
+  the token of a run has the same limits as on a runner. No administrator has to release anything.
+- The agents work with your config, models and rules, in the workspace that belongs to the project there. In a Git repository
+  each run has a worktree and a branch of its own, which stays on your computer: nothing is merged or pushed. Without a
+  workspace they have no files and run no commands.
+- MCP servers only start if you have allowed exactly their definition on that computer before.
+- If the computer is off, the run waits. One that has not asked for work for 30 days is not offered any more.
+
+| Request | |
+|---|---|
+| `POST /api/v1/computers/<id>/claim` | with the sign-in of the user, the `name` and `version`; the computer has chosen its id itself. The next run, or `null`, as for a runner |
+| `GET /api/v1/projects/<id>/workflows` | also has your `computers` |
+| `POST /api/v1/workflows/<id>/runs` | with `computer`, the id of one of them |
 
 ## Portfolios, programmes and projects after PM²
 

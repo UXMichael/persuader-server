@@ -548,10 +548,10 @@ impl Host for Steps {
     }
 }
 
-/// Lets `persuader --acp` work.
-pub struct Persuader(pub Arc<dyn Surroundings>);
+/// Lets agents work.
+pub struct Agents(pub Arc<dyn Surroundings>);
 
-impl Worker for Persuader {
+impl Worker for Agents {
     fn work(&self, run: Arc<Run>, job: Job) -> Boxed<Result<Answer, String>> {
         let surroundings = Arc::clone(&self.0);
         Box::pin(async move { work(&*surroundings, &run, job).await })

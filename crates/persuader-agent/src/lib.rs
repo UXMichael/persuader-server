@@ -1,10 +1,13 @@
-//! Runs `persuader --acp` for the workbench and for workflows and speaks the client side of
-//! ACP (newline-delimited JSON-RPC 2.0 on the agent's stdin/stdout).
+//! Runs agents for the workbench and for workflows and speaks the client side of ACP (newline-delimited JSON-RPC 2.0).
 //!
-//! The agent ends when its stdin closes and then shuts down its MCP servers.
-//! So stopping means closing stdin; killing is only the fallback. The same
-//! happens by itself when this process exits.
+//! The agent is that of `persuader-adk`, which works inside of this program: no other program has to be there. In tests a
+//! process can stand in for it, see `fake.rs`.
+//!
+//! An agent ends when its input closes and then shuts down its MCP servers. So stopping means closing it; killing is only
+//! the fallback. The same happens by itself when this process exits.
 
+#[cfg(test)]
+mod adk_tests;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 
@@ -12,27 +15,24 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+#[cfg(any(test, feature = "fake"))]
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+#[cfg(any(test, feature = "fake"))]
 use tokio::process::Command;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::timeout;
 
 /// The ACP version spoken here.
 const PROTOCOL_VERSION: u64 = 1;
-/// The oldest CLI that works; an older one does not know [`EDIT_FORMAT`] and applies
-/// edits in a reply without asking, or knows nothing of the other folders of a workspace.
-pub const MIN_VERSION: (u64, u64, u64) = (0, 21, 0);
-/// The edit format where the user has chosen none: the agent changes files only with its tools,
-/// so that the user's rules cover every edit.
-const EDIT_FORMAT: (&str, &str) = ("PERSUADER_DEFAULT_EDIT_FORMAT", "tools");
 /// Startup may ask the LLM server and download model metadata.
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Time to shut down MCP servers before the agent is killed.
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(any(test, feature = "fake"))]
 /// Lines of the agent's stderr kept to explain a failure.
 const LOG_LINES: usize = 200;
 /// The session config option with the model.
@@ -50,6 +50,28 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct ClientInfo {
     pub name: &'static str,
     pub version: &'static str,
+}
+
+/// How an agent is started.
+pub enum Launch {
+    /// Inside of this program, on ADK.
+    Here(Box<persuader_adk::Options>),
+    /// A program that speaks the same on its stdin and stdout, for tests.
+    #[cfg(any(test, feature = "fake"))]
+    Program(Command),
+}
+
+impl From<persuader_adk::Options> for Launch {
+    fn from(options: persuader_adk::Options) -> Self {
+        Self::Here(Box::new(options))
+    }
+}
+
+#[cfg(any(test, feature = "fake"))]
+impl From<Command> for Launch {
+    fn from(command: Command) -> Self {
+        Self::Program(command)
+    }
 }
 
 /// What went wrong, with the last lines the agent wrote to stderr.
@@ -101,7 +123,7 @@ pub struct AgentInfo {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 // They are sent one by one, so boxes would save nothing.
-#[expect(clippy::large_enum_variant)]
+#[allow(clippy::large_enum_variant, reason = "it depends on the features of serde_json")]
 pub enum AgentEvent {
     /// An ACP `session/update`.
     Update { update: Value },
@@ -291,7 +313,7 @@ impl Client {
         method: &str,
         params: Value,
     ) -> impl Future<Output = Result<Value, String>> + Send + use<> {
-        const CLOSED: &str = "the connection to persuader was closed";
+        const CLOSED: &str = "the connection to the agent was closed";
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = oneshot::channel();
         // On a closed connection the sender is dropped, which ends the wait.
@@ -306,11 +328,11 @@ impl Client {
     }
 }
 
-/// A running agent process.
+/// A running agent.
 pub struct Agent {
     client: Arc<Client>,
     log: Arc<Mutex<VecDeque<String>>>,
-    /// How the process ended, `None` while it runs.
+    /// How it ended, `None` while it runs.
     exited: watch::Receiver<Option<String>>,
     kill: Arc<Notify>,
     /// Whether an exit is news: the agent was ready and nobody stopped it.
@@ -326,6 +348,55 @@ pub struct Agent {
 }
 
 impl Agent {
+    /// Lets the agent of `persuader-adk` work in tasks of this program.
+    fn begin(
+        options: persuader_adk::Options,
+        client_info: ClientInfo,
+        project: &Path,
+        on_event: OnEvent,
+    ) -> Self {
+        const BUFFER: usize = 64 << 10;
+        let (to_agent, input) = tokio::io::duplex(BUFFER);
+        let (output, from_agent) = tokio::io::duplex(BUFFER);
+        let (ended, exited) = watch::channel(None);
+        let kill = Arc::new(Notify::new());
+        let watched = Arc::new(AtomicBool::new(false));
+        let agent = Self {
+            client: Client::start(from_agent, to_agent, Arc::clone(&on_event)),
+            log: Arc::default(),
+            exited,
+            kill: Arc::clone(&kill),
+            watched: Arc::clone(&watched),
+            on_event: Arc::clone(&on_event),
+            session: OnceLock::new(),
+            busy: Arc::new(AtomicBool::new(false)),
+            project: project.to_path_buf(),
+            client_info,
+        };
+        // A task of its own, so that a panic ends only this agent.
+        let mut work = tokio::spawn(persuader_adk::serve(options, input, output));
+        tokio::spawn(async move {
+            let result = tokio::select! {
+                result = &mut work => result,
+                () = kill.notified() => {
+                    work.abort();
+                    work.await
+                }
+            };
+            let message = match result {
+                Ok(Ok(())) => "the agent ended unexpectedly".to_owned(),
+                Ok(Err(error)) => format!("the agent ended unexpectedly: {error:#}"),
+                Err(error) => format!("the agent ended unexpectedly: {error}"),
+            };
+            ended.send_replace(Some(message.clone()));
+            if watched.load(Ordering::SeqCst) {
+                on_event(AgentEvent::Exited(AgentError::new(message)));
+            }
+        });
+        agent
+    }
+
+    #[cfg(any(test, feature = "fake"))]
     fn spawn(
         mut command: Command,
         client_info: ClientInfo,
@@ -393,26 +464,22 @@ impl Agent {
         Ok(agent)
     }
 
-    /// Like [`Self::spawn`], with an error for the user.
+    /// Starts an agent, with an error for the user.
     pub fn launch(
-        command: Command,
+        launch: Launch,
         client_info: ClientInfo,
         project: &Path,
         on_event: OnEvent,
     ) -> Result<Self, AgentError> {
-        let program = command.as_std().get_program().to_os_string();
-        Self::spawn(command, client_info, project, on_event).map_err(|error| {
-            let program = program.to_string_lossy();
-            AgentError::new(match error.kind() {
-                std::io::ErrorKind::NotFound => {
-                    format!("`{program}` was not found; install persuader or put it on the PATH")
-                }
-                _ => format!("could not start `{program}`: {error}"),
-            })
-        })
+        match launch {
+            Launch::Here(options) => Ok(Self::begin(*options, client_info, project, on_event)),
+            #[cfg(any(test, feature = "fake"))]
+            Launch::Program(command) => Self::spawn(command, client_info, project, on_event)
+                .map_err(|error| AgentError::new(format!("could not start the agent: {error}"))),
+        }
     }
 
-    /// Checks that this is a suitable persuader and opens a session in
+    /// Checks that the agent speaks the same version and opens a session in
     /// `project`: a new one, or the `stored` one, whose conversation then
     /// arrives as events.
     /// `folders` are those the user has opened besides `project`, `servers` are ACP `mcpServers`, which
@@ -434,7 +501,7 @@ impl Agent {
         );
         let result = timeout(INITIALIZE_TIMEOUT, initialize)
             .await
-            .map_err(|_| "persuader did not answer in time".to_string())??;
+            .map_err(|_| "the agent did not answer in time".to_string())??;
         let version = check_agent(&result)?;
         let capabilities = &result["agentCapabilities"];
         let sessions = capabilities["loadSession"] == true
@@ -447,7 +514,7 @@ impl Agent {
         }
         let method = match stored {
             Some(_) if !sessions => {
-                return Err(format!("persuader {version} cannot continue a chat"));
+                return Err(format!("the agent {version} cannot continue a chat"));
             }
             Some(id) => {
                 params["sessionId"] = json!(id);
@@ -457,7 +524,7 @@ impl Agent {
         };
         // Not limited: connecting MCP servers may download them first.
         let session = self.client.request(method, params).await?;
-        let id = stored.or(session["sessionId"].as_str()).ok_or("persuader opened no session")?;
+        let id = stored.or(session["sessionId"].as_str()).ok_or("the agent opened no session")?;
         let _ = self.session.set(id.to_string());
         let extensions = &result["agentCapabilities"]["_meta"]["persuader"];
         Ok(AgentInfo {
@@ -529,7 +596,7 @@ impl Agent {
     /// Changes the model of the session and returns the one then in use.
     pub async fn set_model(&self, model: &str) -> Result<String, String> {
         let options = self.set_option(MODEL_OPTION, model).await?;
-        chosen_model(&options).ok_or_else(|| "persuader did not name the model".to_string())
+        chosen_model(&options).ok_or_else(|| "the agent did not name the model".to_string())
     }
 
     /// Changes a config option of the session and returns all of them, because
@@ -583,14 +650,14 @@ impl Agent {
 pub struct StepAgent(Agent);
 
 impl StepAgent {
-    /// Starts the process; [`Self::open`] has to follow. In between `stop` can already end it.
+    /// Starts it; [`Self::open`] has to follow. In between `stop` can already end it.
     pub fn launch(
-        command: Command,
+        launch: Launch,
         client_info: ClientInfo,
         folder: &Path,
         on_event: impl Fn(AgentEvent) + Send + Sync + 'static,
     ) -> Result<Self, String> {
-        let agent = Agent::launch(command, client_info, folder, Arc::new(on_event));
+        let agent = Agent::launch(launch, client_info, folder, Arc::new(on_event));
         Ok(Self(agent.map_err(|error| error.in_words())?))
     }
 
@@ -654,56 +721,10 @@ fn chosen_model(options: &Value) -> Option<String> {
 
 /// The version from an `initialize` result if it can be worked with.
 fn check_agent(result: &Value) -> Result<String, String> {
-    let info = |key: &str| result["agentInfo"][key].as_str().unwrap_or_default();
-    if info("name") != "persuader" {
-        return Err("the program that answered is not persuader".to_string());
-    }
-    let version = info("version");
-    let (major, minor, patch) = MIN_VERSION;
-    if parse_version(version).is_none_or(|version| version < MIN_VERSION) {
-        return Err(format!("persuader {version} is too old, {major}.{minor}.{patch} or newer is needed"));
-    }
     if result["protocolVersion"].as_u64() != Some(PROTOCOL_VERSION) {
-        return Err(format!(
-            "persuader {version} speaks another protocol version; this program needs an update"
-        ));
+        return Err("the agent speaks another version of ACP; this program needs an update".to_owned());
     }
-    Ok(version.to_string())
-}
-
-/// `1.2.3` or `1.2.3-beta.1` (counted as 1.2.3).
-fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
-    let mut parts = version.split(['-', '+']).next()?.split('.');
-    let mut next = || parts.next()?.parse().ok();
-    Some((next()?, next()?, next()?))
-}
-
-/// The CLI next to this program (bundled, or `target/debug`), else the one on PATH.
-pub fn program() -> PathBuf {
-    let name = format!("persuader{}", std::env::consts::EXE_SUFFIX);
-    std::env::current_exe()
-        .ok()
-        .and_then(|app| Some(app.parent()?.join(&name)))
-        .filter(|path| path.is_file())
-        .unwrap_or_else(|| PathBuf::from("persuader"))
-}
-
-/// `board`: the Kanban board its team works on.
-pub fn command(program: &Path, project: &Path, board: Option<&str>) -> Command {
-    let mut command = Command::new(program);
-    // The project folder decides which project config the agent reads.
-    command.arg("--acp").current_dir(project);
-    command.env(EDIT_FORMAT.0, EDIT_FORMAT.1);
-    if let Some(board) = board {
-        // One argument, so that no name can be an option.
-        command.arg(format!("--board={board}"));
-    }
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    command
+    Ok(result["agentInfo"]["version"].as_str().unwrap_or_default().to_owned())
 }
 
 /// The agent of one task.
@@ -728,7 +749,7 @@ impl Slot {
     /// Starts an agent in place of the current one and waits until it is ready.
     pub async fn start(
         &self,
-        command: Command,
+        launch: impl Into<Launch>,
         project: &Path,
         folders: &[PathBuf],
         session: Option<&str>,
@@ -740,7 +761,7 @@ impl Slot {
             if let Some((_, old)) = current.take() {
                 old.stop().await;
             }
-            let agent = Agent::launch(command, self.client_info, project, on_event)?;
+            let agent = Agent::launch(launch.into(), self.client_info, project, on_event)?;
             let agent = Arc::new(agent);
             *current = Some((id, Arc::clone(&agent)));
             agent
@@ -851,14 +872,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_agent_edits_with_tools_unless_the_user_chose_a_format() {
-        let command = command(Path::new("persuader"), Path::new("."), None);
-        let envs: Vec<_> = command.as_std().get_envs().collect();
-        let format = Some("tools".as_ref());
-        assert_eq!(envs, [("PERSUADER_DEFAULT_EDIT_FORMAT".as_ref(), format)]);
-    }
-
     #[tokio::test]
     async fn an_agent_gets_the_other_folders_of_the_workspace() {
         let state = Slot::new(CLIENT);
@@ -954,12 +967,10 @@ mod tests {
         assert!(error.message.contains('3'), "{error:?}");
         assert!(error.log.contains(&"Error: invalid config".to_string()), "{error:?}");
 
-        let error = start(&state, fake("old")).await.0.unwrap_err();
-        assert!(error.message.contains("0.7.9 is too old"), "{error:?}");
         assert!(state.current.lock().await.is_none());
 
-        let error = start(&state, Command::new("no-such-persuader")).await.0.unwrap_err();
-        assert!(error.message.contains("was not found"), "{error:?}");
+        let error = start(&state, Command::new("no-such-agent")).await.0.unwrap_err();
+        assert!(error.message.contains("could not start"), "{error:?}");
     }
 
     #[tokio::test]
@@ -998,13 +1009,8 @@ mod tests {
     }
 
     #[test]
-    fn versions_are_compared_by_number() {
-        assert_eq!(parse_version("0.10.0"), Some((0, 10, 0)));
-        assert_eq!(parse_version("1.2.3-beta.1"), Some((1, 2, 3)));
-        assert_eq!(parse_version("1.2"), None);
-        let other = json!({"protocolVersion": 1, "agentInfo": {"name": "other", "version": "9.0.0"}});
-        assert!(check_agent(&other).is_err());
-        let newer = json!({"protocolVersion": 2, "agentInfo": {"name": "persuader", "version": "9.0.0"}});
-        assert!(check_agent(&newer).unwrap_err().contains("protocol"));
+    fn an_agent_with_another_protocol_is_refused() {
+        let newer = json!({"protocolVersion": 2, "agentInfo": {"name": "agent", "version": "9.0.0"}});
+        assert!(check_agent(&newer).unwrap_err().contains("another version"));
     }
 }

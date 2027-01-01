@@ -6,10 +6,11 @@
 
 use crate::Runner;
 use crate::checkout::{Checkout, Repository};
-use crate::server::Claimed;
 use anyhow::{Context, Result, ensure};
-use persuader_agent::ClientInfo;
+use persuader_adk::{Options, Tools};
+use persuader_agent::{ClientInfo, Launch};
 use persuader_client::Server;
+use persuader_runs::claims::{Claimed, Place};
 use persuader_runs::engine::{Boxed, Plan};
 use persuader_runs::{Surroundings, tools};
 use persuader_workflows::McpServer;
@@ -18,68 +19,28 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{env, fs};
-use tokio::process::Command;
 use url::Url;
 
 pub const KEY: &str = "PERSUADER_RUNNER_KEY";
 const CLIENT: ClientInfo = ClientInfo { name: "persuader-runner", version: env!("CARGO_PKG_VERSION") };
 
-/// Tools of the agent that reach the computer, or what others have left there. Those not named here only look at the
-/// conversation. Compare them with `src/tools/builtin` of persuader when `docker/runner/agent.ref` moves.
-const NEVER: [&str; 7] =
-    ["run_command", "memory_read", "memory_search", "memory_write", "semantic_search", "skill", "lsp_*"];
-
-/// These never leave the folder of the agent, and do not follow links. So they are only missing where it has no checkout.
-const FILES: [&str; 5] = ["read_file", "find_files", "search_text", "edit_file", "write_file"];
-
-/// Switches of the agent, which win over the config of the operator.
-const SWITCHES: [(&str, &str); 16] = [
-    // Edits in an answer could name any file of the computer; the tools for files cannot.
-    ("PERSUADER_EDIT_FORMAT", "tools"),
-    ("PERSUADER_AGENT_TOOLS", "true"),
-    // Without calls it would fall back to edits in answers.
-    ("PERSUADER_MAX_TOOL_CALLS", "100"),
-    ("PERSUADER_YES_ALWAYS", "false"),
-    ("PERSUADER_BRAVE", "false"),
-    ("PERSUADER_NO_GIT", "true"),
-    ("PERSUADER_LSP", "false"),
-    // Notes and documents would go from one user to the next.
-    ("PERSUADER_MEMORY", "false"),
-    ("PERSUADER_RAG", "false"),
-    ("PERSUADER_TEAM", "false"),
-    ("PERSUADER_AGENT_PROFILE", ""),
-    ("PERSUADER_EXTENSIONS", "false"),
-    ("PERSUADER_CLAUDE_SKILLS", "false"),
-    ("PERSUADER_CLAUDE_MCP", "false"),
-    ("PERSUADER_SUGGEST_SHELL_COMMANDS", "false"),
-    ("PERSUADER_STATE_DIR", ""),
-];
-
-/// The config of a run. The agent gets it by name, so it does not look for one in the folder, where a repository could have
-/// put its own. It replaces rules of the operator, so it has these, too, unless they are looser.
-fn rules(operator: &Value, fetch: bool, has_files: bool) -> Value {
+/// The rules of a run, in place of those of the operator, which it follows where they are not looser. What is dangerous on
+/// this computer is no matter of rules: [`Home::agent`] does not give it to the agent.
+fn rules(operator: &Value, has_files: bool) -> Value {
     let own = operator["approvals"]["tools"].as_object().into_iter().flatten();
     let mut tools: BTreeMap<&str, &str> =
         own.map(|(tool, rule)| (tool.as_str(), if rule == "never" { "never" } else { "ask" })).collect();
     // MCP tools, which have a slash in their names.
-    tools.entry("*/*").or_insert("ask");
-    if !fetch {
-        // Also for single addresses, which are more specific.
-        tools.retain(|tool, _| !tool.starts_with("fetch_url"));
-        tools.insert("fetch_url*", "never");
-    } else {
-        tools.entry("fetch_url").or_insert("ask");
+    for tool in ["*/*", "fetch_url"] {
+        tools.entry(tool).or_insert("ask");
     }
-    tools.extend(NEVER.map(|tool| (tool, "never")));
     if has_files {
         // The checkout belongs to the run, and people look at the branch. What steers agents is still asked.
         for tool in ["edit_file", "write_file"] {
             tools.entry(tool).or_insert("always");
         }
-    } else {
-        tools.extend(FILES.map(|tool| (tool, "never")));
     }
-    json!({ "approvals": { "tools": tools } })
+    json!({ "approvals": { "tools": tools } })["approvals"].take()
 }
 
 /// The MCP servers that the operator lets agents use, from `agent/mcp-servers.json`.
@@ -103,8 +64,8 @@ pub fn check_servers(plan: &Plan, allowed: &[McpServer]) -> Result<()> {
     Ok(())
 }
 
-/// Starts the agent in a folder.
-pub type Agent = Arc<dyn Fn(&Path) -> Command + Send + Sync>;
+/// Starts an agent in a folder. Another one for tests.
+pub type Agent = Arc<dyn Fn(&Path, Options) -> Launch + Send + Sync>;
 
 /// The folders of a run, which end with it.
 pub struct Home {
@@ -114,6 +75,8 @@ pub struct Home {
     secrets: Vec<String>,
     agent: Agent,
     config: PathBuf,
+    /// The `approvals` of its agents.
+    rules: Value,
     fetch: bool,
     /// With the token of the run.
     server: Arc<Server>,
@@ -131,11 +94,12 @@ impl Home {
             secrets: tokens.chain([KEY]).map(str::to_owned).collect(),
             agent: Arc::clone(&runner.agent),
             config: options.agent_dir(),
+            rules: Value::Null,
             fetch: options.fetch,
             server: Arc::new(server),
         };
         home.remove();
-        fs::create_dir_all(home.state())
+        fs::create_dir_all(&home.root)
             .with_context(|| format!("could not create {}", home.root.display()))?;
         match runner.repositories.get(&claimed.project_id) {
             Some(repository) => {
@@ -148,19 +112,10 @@ impl Home {
                 fs::create_dir(home.folder()).context("could not create the folder of the run")?;
             }
         }
-        home.write_rules()?;
-        Ok(home)
-    }
-
-    fn write_rules(&self) -> Result<()> {
-        let own = persuader_config::project_config_file(&self.config);
+        let own = persuader_config::project_config_file(&home.config);
         let operator = persuader_config::merge_config_files(&[(own, false)])?;
-        let text = serde_json::to_string_pretty(&rules(&operator, self.fetch, self.checkout.is_some()))?;
-        fs::write(self.rules_file(), text).context("could not write the rules of the run")
-    }
-
-    fn rules_file(&self) -> PathBuf {
-        self.root.join("rules.json")
+        home.rules = rules(&operator, home.checkout.is_some());
+        Ok(home)
     }
 
     /// Where the agents work.
@@ -175,10 +130,6 @@ impl Home {
 
     pub fn worktrees(&self) -> PathBuf {
         self.root.join("worktrees")
-    }
-
-    fn state(&self) -> PathBuf {
-        self.root.join("state")
     }
 
     pub fn remove(&self) {
@@ -196,23 +147,76 @@ pub fn remove(root: &Path) {
     }
 }
 
+/// The home of a run as the work at it needs it.
+pub struct Given(pub Arc<Home>);
+
+impl Place for Given {
+    fn surroundings(&self) -> Arc<dyn Surroundings> {
+        Arc::clone(&self.0) as Arc<dyn Surroundings>
+    }
+
+    fn workspace(&self) -> PathBuf {
+        self.0.folder()
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.0.folder()
+    }
+
+    fn worktree(&self) -> Option<PathBuf> {
+        self.0.checkout.as_ref().map(|_| self.0.folder())
+    }
+
+    fn runs(&self) -> PathBuf {
+        self.0.runs()
+    }
+
+    fn worktrees(&self) -> PathBuf {
+        self.0.worktrees()
+    }
+
+    fn push(&self) -> Boxed<Result<()>> {
+        let home = Arc::clone(&self.0);
+        Box::pin(async move {
+            match &home.checkout {
+                Some(checkout) => checkout.push().await,
+                None => Ok(()),
+            }
+        })
+    }
+
+    fn branch(&self) -> Option<(String, String)> {
+        let checkout = self.0.checkout.as_ref().filter(|checkout| checkout.is_there())?;
+        Some((checkout.repository(), checkout.branch.clone()))
+    }
+
+    /// Another runner begins with what the server and the repository have.
+    fn leave(&self, _over: bool) {
+        self.0.remove();
+    }
+}
+
 impl Surroundings for Home {
     fn client_info(&self) -> ClientInfo {
         CLIENT
     }
 
-    fn agent(&self, folder: &Path) -> Command {
-        let mut command = (self.agent)(folder);
-        command.envs(SWITCHES.iter().filter(|(_, value)| !value.is_empty()).copied());
-        for (name, _) in SWITCHES.iter().filter(|(_, value)| value.is_empty()) {
-            command.env_remove(name);
-        }
-        // Text for the agent, as good as what it reads in the other files.
-        let has_files = self.checkout.is_some().to_string();
-        command.env("PERSUADER_PROJECT_INSTRUCTIONS", has_files).arg("--config").arg(self.rules_file());
-        command.env("PERSUADER_STATE_DIR", self.state()).env("PERSUADER_RUST_CONFIG_DIR", &self.config);
-        self.secrets.iter().for_each(|name| _ = command.env_remove(name));
-        command
+    /// What reaches this computer is missing: commands, notes and everything else that a yes of the user could open. The
+    /// tools for files never leave the folder of the run, so they are only missing where it has no checkout.
+    fn agent(&self, folder: &Path) -> Launch {
+        let has_files = self.checkout.is_some();
+        let options = Options {
+            tools: Tools { files: has_files, commands: false, fetch: self.fetch },
+            config: Some(self.config.clone()),
+            // A repository could have put its own there.
+            project_config: false,
+            // Text for the agent, as good as what it reads in the other files.
+            project_instructions: has_files,
+            approvals: Some(self.rules.clone()),
+            hidden: self.secrets.clone(),
+            ..Options::default()
+        };
+        (self.agent)(folder, options)
     }
 
     fn other_folders(&self, _: &Path) -> Result<Vec<PathBuf>, String> {
@@ -225,16 +229,8 @@ impl Surroundings for Home {
     }
 
     fn connect(&self, _: &Url) -> Boxed<Result<tools::Send>> {
-        let server = Arc::clone(&self.server);
-        Box::pin(async move {
-            let send: tools::Send = Arc::new(move |method, path, body| {
-                let server = Arc::clone(&server);
-                Box::pin(
-                    async move { persuader_client::request(&server, method, &path, body.as_ref()).await },
-                )
-            });
-            Ok(send)
-        })
+        let send = tools::send_to(Arc::clone(&self.server));
+        Box::pin(async move { Ok(send) })
     }
 }
 
@@ -243,24 +239,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dangerous_tools_are_missing_and_others_only_as_loose_as_needed() {
+    fn rules_are_only_as_loose_as_needed() {
         let operator = json!({ "approvals": { "tools": {
-            "sap/*": "never", "docs/*": "always", "fetch_url docs.rs": "always", "run_command": "ask", "edit_file": "always",
+            "sap/*": "never", "docs/*": "always", "fetch_url docs.rs": "always", "edit_file": "always",
         } } });
-        let tools = |fetch, has_files| rules(&operator, fetch, has_files)["approvals"]["tools"].clone();
-        let none = tools(false, false);
-        for tool in
-            ["run_command", "read_file", "edit_file", "write_file", "memory_write", "fetch_url*", "sap/*"]
-        {
-            assert_eq!(none[tool], "never", "{tool}");
-        }
-        assert_eq!((&none["*/*"], &none["docs/*"]), (&json!("ask"), &json!("ask")));
-        assert!(none["fetch_url docs.rs"].is_null());
-        assert_eq!(tools(true, false)["fetch_url"], "ask");
-        let files = tools(false, true);
-        assert!(files["read_file"].is_null());
-        assert_eq!((&files["write_file"], &files["run_command"]), (&json!("always"), &json!("never")));
+        let none = rules(&operator, false)["tools"].clone();
+        assert_eq!(
+            (&none["sap/*"], &none["*/*"], &none["docs/*"]),
+            (&json!("never"), &json!("ask"), &json!("ask"))
+        );
+        assert_eq!((&none["fetch_url"], &none["fetch_url docs.rs"]), (&json!("ask"), &json!("ask")));
+        assert!(none["write_file"].is_null());
+        let files = rules(&operator, true)["tools"].clone();
         // The operator has a rule, which is no looser than a question.
-        assert_eq!(files["edit_file"], "ask");
+        assert_eq!((&files["write_file"], &files["edit_file"]), (&json!("always"), &json!("ask")));
     }
 }

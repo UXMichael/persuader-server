@@ -6,7 +6,7 @@ use crate::run::Activity;
 use crate::source::{plan, project_of};
 use crate::tools::Send;
 use persuader_agent::AgentEvent;
-use persuader_agent::ClientInfo;
+use persuader_agent::{ClientInfo, Launch};
 use persuader_workflows::{Agent, Workflow};
 use persuader_workflows::{Line, Outcome, RecordState, Step, StepKind};
 use std::time::Instant;
@@ -44,8 +44,8 @@ impl Surroundings for Alone {
         ClientInfo { name: "test", version: "1.0.0" }
     }
 
-    fn agent(&self, _: &Path) -> Command {
-        Command::new("no-such-persuader")
+    fn agent(&self, _: &Path) -> Launch {
+        Command::new("no-such-persuader").into()
     }
 
     fn other_folders(&self, _: &Path) -> Result<Vec<PathBuf>, String> {
@@ -387,7 +387,7 @@ impl Surroundings for Served {
         Alone.client_info()
     }
 
-    fn agent(&self, folder: &Path) -> Command {
+    fn agent(&self, folder: &Path) -> Launch {
         Alone.agent(folder)
     }
 

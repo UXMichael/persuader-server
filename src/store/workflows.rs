@@ -191,7 +191,7 @@ const WORKFLOW: &str =
 const RUN: &str =
     "SELECT r.id, r.workflow_id, r.workflow_version, r.user_id, u.name AS user_name, r.revision,
                        r.state, r.task, r.started_at, r.updated_at, j.run_id AS job_id, j.wanted, j.leased_until, j.problem,
-                       j.repository, j.branch, n.name AS runner_name
+                       j.repository, j.branch, COALESCE(n.label, n.name) AS runner_name
                    FROM workflow_runs r
                    LEFT JOIN users u ON u.id = r.user_id
                    LEFT JOIN workflow_jobs j ON j.run_id = r.id

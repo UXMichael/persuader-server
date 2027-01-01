@@ -1,10 +1,12 @@
 //! Runs workflows of agents that a persuader-server keeps, for the workbench and other programs. `engine.rs` goes along the
-//! lines, `steps.rs` lets agents work, `tools.rs` gives them the boards of the project, `places.rs` keeps those apart that
-//! change files, `run.rs` holds a run and its file, `store.rs` all runs on this computer, `source.rs` talks to the server.
+//! lines, `steps.rs` lets agents of `persuader-adk` work, `tools.rs` gives them the boards of the project, `places.rs` keeps those apart that
+//! change files, `run.rs` holds a run and its file, `store.rs` all runs on this computer, `source.rs` talks to the server, `claims/` works off
+//! runs that wait there.
 //!
 //! What a program has of its own comes through [`Surroundings`]. Nothing here answers a question of an agent: that is up
 //! to whoever hears the [`run::News`].
 
+pub mod claims;
 pub mod engine;
 #[cfg(test)]
 mod engine_tests;
@@ -22,18 +24,17 @@ pub use store::{Prepared, Runs, Start, WantedServer, Watcher};
 
 use anyhow::Result;
 use engine::Boxed;
-use persuader_agent::ClientInfo;
+use persuader_agent::{ClientInfo, Launch};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use tokio::process::Command;
 use url::Url;
 
 /// The program that lets workflows run.
 pub trait Surroundings: std::marker::Send + Sync + 'static {
     fn client_info(&self) -> ClientInfo;
 
-    /// Starts an agent that works in `folder`, see [`persuader_agent::command`].
-    fn agent(&self, folder: &Path) -> Command;
+    /// How an agent is started that works in `folder`.
+    fn agent(&self, folder: &Path) -> Launch;
 
     /// The folders that belong to `workspace` besides its own, as they are now.
     fn other_folders(&self, workspace: &Path) -> Result<Vec<PathBuf>, String>;

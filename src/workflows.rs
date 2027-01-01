@@ -68,6 +68,8 @@ struct Workflows {
     project_access: bool,
     /// Those that may run the workflows of the project; clients of older servers find no key.
     runners: Vec<Runner>,
+    /// The computers of the caller that work off runs, too; clients of older servers find no key.
+    computers: Vec<Runner>,
     agents: Vec<WorkflowAgent>,
     workflows: Vec<SavedWorkflow>,
 }
@@ -82,6 +84,7 @@ async fn workflows(
         agents: app.store.workflow_agents(id).await?,
         workflows: app.store.workflows(id).await?,
         runners: app.store.project_runners(id).await?,
+        computers: app.store.computers(caller.user.id).await?,
         project: Named { id, name: open.project.name },
         work: open.work,
         project_access: true,

@@ -48,6 +48,14 @@ const MAX_NEW: usize = 50;
 pub type Send =
     Arc<dyn Fn(&'static str, String, Option<Value>) -> Boxed<Result<Answer>> + std::marker::Send + Sync>;
 
+/// Requests with the token that `server` has.
+pub fn send_to(server: Arc<persuader_client::Server>) -> Send {
+    Arc::new(move |method, path, body| {
+        let server = Arc::clone(&server);
+        Box::pin(async move { persuader_client::request(&server, method, &path, body.as_ref()).await })
+    })
+}
+
 /// The access of one agent to one project.
 #[derive(Clone)]
 pub struct Project {

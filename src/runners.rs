@@ -4,6 +4,9 @@
 //! can give it a run. The runner signs in with its key only to ask for work. For each run it gets a token, which has
 //! the rights of the user who started it, in this one project, for a few requests, and ends with the run. What the
 //! agents want to know goes to that user; nothing here answers for them.
+//!
+//! The workbench on a computer of a user is a runner for this user alone. It asks for work with their sign-in, and gets the
+//! runs that they have started for just this computer, in any project they work in.
 
 use crate::{
     App,
@@ -12,8 +15,8 @@ use crate::{
     profiles::check_names,
     projects::{Created, allowed, created, invalid, open_project},
     store::{
-        Answered, LEASE, Named, NewJob, NewQuestion, Question, QuestionKind, RUNNER_KEY, RunDraft,
-        RunnerInfo, SavedWorkflow, Scope, State as AccountState, Wanted, WorkflowAgent,
+        Answered, Claim, Claimant, LEASE, Named, NewJob, NewQuestion, Question, QuestionKind, RUNNER_KEY,
+        RunDraft, RunnerInfo, SavedWorkflow, Scope, State as AccountState, Wanted, WorkflowAgent,
     },
     workflows::{MAX_RUN, check_run, issues, open_workflow, work_workflow},
 };
@@ -33,6 +36,7 @@ use uuid::Uuid;
 const MAX_PROBLEM: usize = 2_000;
 const MAX_BRANCH: usize = 300;
 const MAX_STEP: usize = 1_000;
+const MAX_LABEL: usize = 80;
 
 pub fn router() -> Router<App> {
     Router::new()
@@ -45,6 +49,7 @@ pub fn router() -> Router<App> {
         .route("/api/v1/questions", get(questions))
         .route("/api/v1/questions/{id}/answer", post(answer))
         .route("/api/v1/runner/claim", post(claim))
+        .route("/api/v1/computers/{id}/claim", post(claim_here))
         .route("/api/v1/runner/run", put(save).layer(DefaultBodyLimit::max(MAX_RUN)))
         .route("/api/v1/runner/run/renew", post(renew))
         .route("/api/v1/runner/run/branch", put(name_branch))
@@ -144,6 +149,9 @@ pub struct Start {
     version: i64,
     #[serde(default)]
     task: String,
+    /// The computer of the user that shall run it, in place of a runner.
+    #[serde(default)]
+    computer: Option<Uuid>,
 }
 
 /// The workflow with all that it uses, so that later changes do not reach the run.
@@ -182,8 +190,17 @@ pub async fn start(
     if task.chars().count() > MAX_TEXT {
         invalid(vec![Issue { path: "task".into(), message: "The text is too long.".into() }])?;
     }
-    if app.store.project_runners(project).await?.is_empty() {
-        return Err(ApiError::BadRequest("No runner is released for the project."));
+    match start.computer {
+        Some(id) => {
+            let computers = app.store.computers(caller.user.id).await?;
+            if !computers.iter().any(|computer| computer.id == id) {
+                return Err(ApiError::BadRequest("This is no computer of yours."));
+            }
+        }
+        None if app.store.project_runners(project).await?.is_empty() => {
+            return Err(ApiError::BadRequest("No runner is released for the project."));
+        }
+        None => {}
     }
     let plan = plan(&app, project, id).await?;
     let gaps = plan.workflows.iter().flat_map(|workflow| {
@@ -193,6 +210,7 @@ pub async fn start(
     invalid(gaps.collect())?;
     let new = NewJob {
         user: caller.user.id,
+        computer: start.computer,
         project,
         workflow: id,
         version: workflow.version,
@@ -371,12 +389,48 @@ async fn claim(
     let repositories = request.repositories.into_iter().map(|(project, name)| (project, short(&name)));
     let repositories = repositories.filter(|(_, name)| !name.is_empty()).collect();
     app.store.runner_has(runner, &repositories).await?;
-    let Some(claim) = app.store.claim_run(runner, &version).await? else { return Ok(Json(None)) };
+    let claim = app.store.claim_run(Claimant::Runner(runner), &version).await?;
+    claimed(&app, claim).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComputerRequest {
+    /// How the user finds it again.
+    name: String,
+    /// Of the workbench.
+    version: String,
+}
+
+/// The same for the workbench on a computer of the user, which has chosen the id itself.
+async fn claim_here(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ComputerRequest>,
+) -> ApiResult<Json<Option<ClaimedRun>>> {
+    allowed(caller.is_person())?;
+    let cut = |text: &str| {
+        text.trim().chars().filter(|char| !char.is_control()).take(MAX_LABEL).collect::<String>()
+    };
+    let (name, version) = (cut(&request.name), cut(&request.version));
+    if name.is_empty() {
+        return Err(ApiError::BadRequest("The name is missing."));
+    }
+    let user = caller.user.id;
+    app.store.note_computer(user, id, &name).await?;
+    let claim = app.store.claim_run(Claimant::Computer { id, user }, &version).await?;
+    claimed(&app, claim).await
+}
+
+/// What the runner needs to know of its run.
+async fn claimed(app: &App, claim: Option<Claim>) -> ApiResult<Json<Option<ClaimedRun>>> {
+    let Some(claim) = claim else { return Ok(Json(None)) };
     let id = claim.run;
     let user = app.store.user(claim.user).await?.ok_or(ApiError::NotFound)?;
     let scope = Scope { run: id, project: claim.project };
     let caller = Caller { user, session: id, scope: Some(scope) };
-    if !still_works(&app, &caller, scope).await? {
+    if !still_works(app, &caller, scope).await? {
         app.store.release_run(id, &claim.token, Some("rights")).await?;
         return Ok(Json(None));
     }

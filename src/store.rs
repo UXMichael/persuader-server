@@ -437,6 +437,11 @@ impl Store {
         let mut transaction = self.db.begin().await?;
         projects::forget_user(&mut transaction, id).await?;
         workflows::forget_user(&mut transaction, id).await?;
+        // Its runs stay without a user, so nobody can go on with them.
+        const FREE: &str = "UPDATE workflow_jobs SET runner_id = NULL, token_hash = NULL, leased_until = NULL
+                            WHERE runner_id IN (SELECT id FROM runners WHERE user_id = $1)";
+        transaction.execute(FREE, values![id]).await?;
+        transaction.execute("DELETE FROM runners WHERE user_id = $1", values![id]).await?;
         found(transaction.execute("DELETE FROM users WHERE id = $1", values![id]).await?)?;
         self.commit(transaction).await?;
         Ok(())
