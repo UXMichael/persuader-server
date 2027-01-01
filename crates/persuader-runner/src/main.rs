@@ -113,7 +113,10 @@ async fn main() -> Result<()> {
     }
     let servers = home::allowed_servers(&options.agent_dir().join("mcp-servers.json"))?;
     let repositories = checkout::repositories(&options.agent_dir().join("repositories.json"))?;
-    let program = options.persuader.clone().unwrap_or_else(persuader_agent::program);
+    let program = match &options.persuader {
+        Some(path) => named_agent(path)?,
+        None => persuader_agent::program(),
+    };
     check_agent(&program).await?;
     let agent: home::Agent = Arc::new(move |folder| persuader_agent::command(&program, folder, None));
 
@@ -128,9 +131,23 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// The agent as `--persuader` names it. A path counts from here, not from the folder of a run. A name alone is one on the PATH.
+fn named_agent(path: &Path) -> Result<PathBuf> {
+    if path.components().count() == 1 && !path.is_file() {
+        return Ok(path.to_owned());
+    }
+    Ok(std::path::absolute(path)?)
+}
+
 async fn check_agent(program: &Path) -> Result<()> {
     let answer = tokio::process::Command::new(program).arg("--version").env_remove(KEY).output().await;
-    let answer = answer.with_context(|| format!("could not start the agent {}", program.display()))?;
+    let answer = answer.with_context(|| {
+        format!(
+            "could not start the agent {}. It is a program of its own, from https://github.com/UXMichael/persuader: put it \
+             next to persuader-runner or on the PATH, or name it with --persuader",
+            program.display()
+        )
+    })?;
     ensure!(answer.status.success(), "{} is no persuader", program.display());
     tracing::info!("agent: {}", String::from_utf8_lossy(&answer.stdout).trim());
     Ok(())

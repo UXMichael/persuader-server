@@ -375,6 +375,15 @@ app, and answers their questions there.
 4. Start it: `docker compose -f compose.runner.yaml up -d --build`. Without Docker, run `persuader-runner` from the
    release in a folder with that file as `.env`; the agent `persuader` lies beside it.
 
+Built from source, the runner has no agent beside it, because that is in the repository
+[persuader](https://github.com/UXMichael/persuader). Build it there, at the commit in `docker/runner/agent.ref` or a newer
+one, and name it:
+
+```sh
+cargo build --no-default-features --manifest-path ../persuader/Cargo.toml
+cargo run -p persuader-runner -- --server https://persuader.example.com --persuader ../persuader/target/debug/persuader
+```
+
 | Option | |
 |---|---|
 | `--server`, `PERSUADER_RUNNER_SERVER` | address of the server, with `https://` unless it is on the same computer |
