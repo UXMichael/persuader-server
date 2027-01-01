@@ -11,6 +11,7 @@ use crate::{
     profiles::check_names,
     projects::{Created, OpenProject, allowed, created, invalid, open_project},
     runners,
+    schedules::{self, ScheduleView},
     store::{Named, Run, RunDraft, Runner, SavedWorkflow, WorkflowAgent, WorkflowVersion},
 };
 use axum::{
@@ -72,6 +73,8 @@ struct Workflows {
     computers: Vec<Runner>,
     agents: Vec<WorkflowAgent>,
     workflows: Vec<SavedWorkflow>,
+    /// Clients of older servers find no key.
+    schedules: Vec<ScheduleView>,
 }
 
 async fn workflows(
@@ -83,6 +86,7 @@ async fn workflows(
     Ok(Json(Workflows {
         agents: app.store.workflow_agents(id).await?,
         workflows: app.store.workflows(id).await?,
+        schedules: schedules::of_project(&app, id).await?,
         runners: app.store.project_runners(id).await?,
         computers: app.store.computers(caller.user.id).await?,
         project: Named { id, name: open.project.name },

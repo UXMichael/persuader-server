@@ -53,6 +53,7 @@ request -> router (main.rs) -> who is it? (auth/session.rs) -> handler (projects
 | Knowledge | `topics`, `topic_members`, `project_topics`, `documents`, `passages`, `document_words`, `embeddings` | `knowledge/` |
 | Workflows | `workflow_agents`, `workflows`, `workflow_versions`, `workflow_runs` | `workflows.rs`, format in `crates/persuader-workflows` |
 | Runners | `runners`, `runner_projects`, `workflow_jobs`, `workflow_questions` | `runners.rs`, `store/runners.rs` |
+| Schedules | `workflow_schedules` | `schedules.rs`, `store/schedules.rs`; every server looks for those that are due, and whoever moves the next time first queues the run |
 | Extensions, plugins | `extensions`, `extension_teams`, `plugins` | `extensions.rs`, `plugins/` |
 | The servers themselves | `servers`, `settings` | `system.rs`, `settings.rs` |
 

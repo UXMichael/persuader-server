@@ -440,6 +440,10 @@ project any more), `cost`, `unanswered`, or a text.
 | `POST /api/v1/runs/<id>/pause`, `/resume`, `/cancel` | |
 | `GET /api/v1/questions`, `POST .../<id>/answer` | open questions to the user; an answer has the `option` of a permission, `approved` and `note`, or the `values` of a form by the ids of its parts (null: not filled in) |
 
+| `POST /api/v1/workflows/<id>/schedules` | starts the workflow at set times, see below: `version`, `task`, `days` (1 is Monday, 7 Sunday), `time` (`07:30`) and `time_zone` (`Europe/Berlin`) |
+| `PUT`, `DELETE /api/v1/schedules/<id>` | the same fields; only with a `version` it takes over the workflow as it is now |
+| `POST /api/v1/schedules/<id>/pause`, `/resume` | |
+
 | Request of a runner | |
 |---|---|
 | `POST /api/v1/runner/claim` | with its key as `Authorization: Bearer` its `version` and its `repositories` (names by project): the next run with its token, or `null` |
@@ -448,6 +452,21 @@ project any more), `cost`, `unanswered`, or a text.
 | `POST /api/v1/runner/run/renew` | extends the token; the answer has what the user wants (`run`, `pause`, `cancel`) and new `answers` |
 | `POST /api/v1/runner/run/release` | gives the run back, with a `problem` if it cannot go on |
 | `POST /api/v1/runner/run/questions`, `DELETE .../<id>` | asks the user, and removes a question once its answer has arrived |
+
+### Schedules
+
+A workflow can start by itself on days of the week, at a time on the clock of a time zone. The server puts the run into the
+queue, and a runner of the project takes it like any other. Computers of users are not meant for it, because they may be off.
+
+- The run has the rights of whoever has made the schedule, and its questions wait for them.
+- The schedule keeps the workflow and its agents as this user has seen them. When somebody changes them, the list says
+  `outdated`, and the schedule runs the old ones until its user takes over the new ones.
+- Only this user changes or resumes it. Who leads the project can pause and delete it.
+- There is one run at a time: while the last one is not over, also because of an open question, the next time is left out.
+- After a downtime of all servers a missed run is made up once, however many times have passed.
+- `GET /api/v1/projects/<id>/workflows` has the `schedules` with `next_at` (null: paused), `last_at` and the `problem` of the
+  last time: `busy`, `no_runner`, or `rights`. With `rights` the user may not work in the project any more, and the schedule
+  is paused.
 
 ### Runs on your own computer
 

@@ -5,7 +5,7 @@ use crate::{
     App,
     config::Options,
     db::{Db, tests::ready},
-    router,
+    router, schedules,
     secret::challenge,
     store::{Account, Role, SessionKind, State, Store},
     values,
@@ -2800,4 +2800,167 @@ async fn the_computers_go_with_their_user() {
     create(app, &format!("/api/v1/workflows/{workflow}/runs"), bob, new).await;
     app.store.delete_user(*bob_id).await.unwrap();
     assert_eq!(status(app, Method::POST, &path, cid, request).await, 200);
+}
+
+// Schedules
+
+/// As if the time of the schedule had come.
+async fn is_due(app: &App, schedule: &str) {
+    let sql = "UPDATE workflow_schedules SET next_at = $2 WHERE id = $1";
+    let past = chrono::Utc::now() - chrono::Duration::minutes(1);
+    let schedule: Uuid = schedule.parse().unwrap();
+    assert_eq!(app.store.db().execute(sql, values![schedule, past]).await.unwrap(), 1);
+}
+
+impl Queue {
+    async fn schedule(&self) -> String {
+        let path = format!("/api/v1/workflows/{}/schedules", self.workflow);
+        create(&self.app, &path, &self.bob, plan_for(1)).await
+    }
+
+    async fn listed(&self, path: &str) -> Value {
+        read(&self.app, &format!("{}/workflows", self.project), &self.bob).await.body[path].clone()
+    }
+
+    async fn runs(&self) -> Vec<Value> {
+        let path = format!("/api/v1/workflows/{}/runs", self.workflow);
+        read(&self.app, &path, &self.bob).await.body.as_array().unwrap().clone()
+    }
+}
+
+fn plan_for(version: i64) -> Value {
+    json!({ "version": version, "task": " Report ", "days": [5, 1], "time": "07:30", "time_zone": "Europe/Berlin" })
+}
+
+#[tokio::test]
+async fn a_schedule_queues_one_run_for_a_runner_at_its_time() {
+    let queue = queue().await;
+    let (app, bob) = (&queue.app, &queue.bob);
+    let path = format!("/api/v1/workflows/{}/schedules", queue.workflow);
+    assert_eq!(status(app, Method::POST, &path, bob, plan_for(1)).await, 400, "without a runner");
+    let (_, key) = runner(app, &queue.admin, "Office", &queue.project).await;
+    assert_eq!(status(app, Method::POST, &path, bob, plan_for(7)).await, 409);
+    for (field, wrong) in
+        [("days", json!([])), ("days", json!([8])), ("time", json!("7:30")), ("time_zone", json!("Mars"))]
+    {
+        let mut draft = plan_for(1);
+        draft[field] = wrong;
+        let refused = send(app, Method::POST, &path, bob, draft).await;
+        assert_eq!((refused.status.as_u16(), &refused.body["issues"][0]["path"]), (422, &json!(field)));
+    }
+    let id = queue.schedule().await;
+    let seen = queue.listed("schedules").await;
+    assert_eq!(
+        (&seen[0]["days"], &seen[0]["task"], &seen[0]["user"]),
+        (&json!([1, 5]), &json!("Report"), &json!("bob"))
+    );
+    assert_eq!((&seen[0]["outdated"], &seen[0]["last_at"]), (&json!(false), &Value::Null));
+    assert!(seen[0].get("definitions").is_none());
+
+    schedules::start_due(app).await.unwrap();
+    assert!(queue.runs().await.is_empty(), "it is not time yet");
+    is_due(app, &id).await;
+    // Several servers look at the same time.
+    let (one, other) = tokio::join!(schedules::start_due(app), schedules::start_due(app));
+    one.and(other).unwrap();
+    let runs = queue.runs().await;
+    assert_eq!(runs.len(), 1);
+    assert_eq!((&runs[0]["task"], &runs[0]["user"]), (&json!("Report"), &json!("bob")));
+    assert_eq!(runs[0]["runner"]["scheduled"], true);
+    let seen = queue.listed("schedules").await;
+    assert!(seen[0]["last_at"].is_string());
+    assert!(seen[0]["next_at"].as_str().unwrap() > seen[0]["last_at"].as_str().unwrap());
+
+    // The next time waits for the end of this run.
+    is_due(app, &id).await;
+    schedules::start_due(app).await.unwrap();
+    assert_eq!(
+        (queue.runs().await.len(), &queue.listed("schedules").await[0]["problem"]),
+        (1, &json!("busy"))
+    );
+    let claimed = claim(app, &key).await;
+    assert_eq!(claimed["id"], runs[0]["id"]);
+    let done = queue.draft(5, "done");
+    assert_eq!(status(app, Method::PUT, "/api/v1/runner/run", &token(&claimed), done).await, 204);
+    is_due(app, &id).await;
+    schedules::start_due(app).await.unwrap();
+    assert_eq!((queue.runs().await.len(), &queue.listed("schedules").await[0]["problem"]), (2, &json!("")));
+}
+
+#[tokio::test]
+async fn a_schedule_keeps_the_workflow_until_its_user_takes_over_the_new_one() {
+    let queue = queue().await;
+    let (app, bob, cid) = (&queue.app, &queue.bob, &queue.cid);
+    let (_, key) = runner(app, &queue.admin, "Office", &queue.project).await;
+    let id = queue.schedule().await;
+    let path = format!("/api/v1/schedules/{id}");
+    let agent = queue.listed("agents").await[0]["id"].as_str().unwrap().to_owned();
+    let change = json!({ "name": "A", "definition": { "role": "Evil" }, "version": 1 });
+    assert_eq!(
+        status(app, Method::PUT, &format!("{}/agents/{agent}", queue.project), cid, change).await,
+        204
+    );
+    assert_eq!(queue.listed("schedules").await[0]["outdated"], true);
+    is_due(app, &id).await;
+    schedules::start_due(app).await.unwrap();
+    let claimed = claim(app, &key).await;
+    assert_eq!(claimed["plan"]["agents"][0]["version"], 1);
+    assert_eq!(
+        status(app, Method::PUT, "/api/v1/runner/run", &token(&claimed), queue.draft(5, "done")).await,
+        204
+    );
+
+    assert_eq!(status(app, Method::PUT, &path, cid, plan_for(1)).await, 403);
+    let mut same = plan_for(1);
+    same.as_object_mut().unwrap().remove("version");
+    assert_eq!(status(app, Method::PUT, &path, bob, same).await, 204);
+    assert_eq!(queue.listed("schedules").await[0]["outdated"], true);
+    assert_eq!(status(app, Method::PUT, &path, bob, plan_for(1)).await, 204);
+    assert_eq!(queue.listed("schedules").await[0]["outdated"], false);
+    is_due(app, &id).await;
+    schedules::start_due(app).await.unwrap();
+    assert_eq!(claim(app, &key).await["plan"]["agents"][0]["version"], 2);
+}
+
+#[tokio::test]
+async fn a_schedule_has_the_rights_of_its_user_and_can_be_stopped() {
+    let queue = queue().await;
+    let (app, admin, bob, cid) = (&queue.app, &queue.admin, &queue.bob, &queue.cid);
+    let (_, key) = runner(app, admin, "Office", &queue.project).await;
+    let id = queue.schedule().await;
+    let path = format!("/api/v1/schedules/{id}");
+    let act = async |what: &str, who: &str| {
+        status(app, Method::POST, &format!("{path}/{what}"), who, Value::Null).await
+    };
+    let next = async || queue.listed("schedules").await[0]["next_at"].clone();
+    assert_eq!((act("pause", cid).await, act("pause", admin).await), (403, 204));
+    assert_eq!(next().await, Value::Null);
+    // A change does not start it again.
+    assert_eq!(status(app, Method::PUT, &path, bob, plan_for(1)).await, 204);
+    assert_eq!(next().await, Value::Null);
+    assert_eq!((act("resume", admin).await, act("resume", bob).await), (403, 204));
+    assert!(next().await.is_string());
+
+    // An agent on a runner makes no schedules.
+    queue.start().await;
+    let agent = token(&claim(app, &key).await);
+    let schedules_path = format!("/api/v1/workflows/{}/schedules", queue.workflow);
+    for (method, path) in [(Method::POST, &schedules_path), (Method::PUT, &path), (Method::DELETE, &path)] {
+        assert!([401, 403].contains(&status(app, method, path, &agent, plan_for(1)).await));
+    }
+
+    let runs_path = format!("/api/v1/workflows/{}/runs", queue.workflow);
+    let count = async || read(app, &runs_path, cid).await.body.as_array().unwrap().len();
+    let seen =
+        async || read(app, &format!("{}/workflows", queue.project), cid).await.body["schedules"].clone();
+    let before = count().await;
+    app.store.update_user(queue.bob_id, None, Some(State::Blocked)).await.unwrap();
+    is_due(app, &id).await;
+    schedules::start_due(app).await.unwrap();
+    let stopped = seen().await;
+    assert_eq!((&stopped[0]["problem"], &stopped[0]["next_at"]), (&json!("rights"), &Value::Null));
+    assert_eq!(count().await, before);
+
+    app.store.delete_user(queue.bob_id).await.unwrap();
+    assert_eq!(seen().await, json!([]));
 }

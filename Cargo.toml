@@ -1,6 +1,6 @@
 [package]
 name = "persuader-server"
-version = "0.34.0"
+version = "0.35.0"
 edition = "2024"
 # Required by LanceDB in persuader-knowledge.
 rust-version = "1.95"
@@ -20,6 +20,7 @@ anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+chrono-tz = { version = "0.10", default-features = false }
 clap = { version = "4", features = ["derive", "env"] }
 dotenvy = "0.15"
 flate2 = "1"

@@ -157,23 +157,43 @@ pub struct Start {
 
 /// The workflow with all that it uses, so that later changes do not reach the run.
 #[derive(Serialize)]
-struct Plan {
+pub struct Plan {
     agents: Vec<WorkflowAgent>,
     workflows: Vec<SavedWorkflow>,
 }
 
-async fn plan(app: &App, project: Uuid, root: Uuid) -> ApiResult<Plan> {
-    let known = app.store.workflows(project).await?.into_iter();
-    let mut known: HashMap<_, _> = known.map(|workflow| (workflow.id, workflow)).collect();
-    let (mut workflows, mut agents, mut open) = (vec![], HashSet::new(), vec![root]);
+pub fn gather(workflows: &[SavedWorkflow], agents: &[WorkflowAgent], root: Uuid) -> Plan {
+    let mut known: HashMap<_, _> = workflows.iter().map(|workflow| (workflow.id, workflow)).collect();
+    let (mut used, mut workers, mut open) = (vec![], HashSet::new(), vec![root]);
     while let Some(id) = open.pop() {
         let Some(workflow) = known.remove(&id) else { continue };
         open.extend(workflow.definition.workflows());
-        agents.extend(workflow.definition.agents());
-        workflows.push(workflow);
+        workers.extend(workflow.definition.agents());
+        used.push(workflow.clone());
     }
-    let all = app.store.workflow_agents(project).await?.into_iter();
-    Ok(Plan { agents: all.filter(|agent| agents.contains(&agent.id)).collect(), workflows })
+    Plan {
+        agents: agents.iter().filter(|agent| workers.contains(&agent.id)).cloned().collect(),
+        workflows: used,
+    }
+}
+
+pub fn check_task(task: &str) -> ApiResult<()> {
+    let is_long = task.chars().count() > MAX_TEXT;
+    let issue = Issue { path: "task".into(), message: "The text is too long.".into() };
+    invalid(is_long.then_some(issue).into_iter().collect())
+}
+
+/// The plan of a workflow that can run.
+pub async fn ready_plan(app: &App, project: Uuid, workflow: Uuid) -> ApiResult<Value> {
+    let workflows = app.store.workflows(project).await?;
+    let agents = app.store.workflow_agents(project).await?;
+    let plan = gather(&workflows, &agents, workflow);
+    let gaps = plan.workflows.iter().flat_map(|workflow| {
+        let problems = [workflow.definition.faults(), workflow.definition.gaps()].concat();
+        issues(problems)
+    });
+    invalid(gaps.collect())?;
+    Ok(serde_json::to_value(plan)?)
 }
 
 pub async fn start(
@@ -188,9 +208,7 @@ pub async fn start(
         return Err(ApiError::Outdated);
     }
     let task = start.task.trim();
-    if task.chars().count() > MAX_TEXT {
-        invalid(vec![Issue { path: "task".into(), message: "The text is too long.".into() }])?;
-    }
+    check_task(task)?;
     match start.computer {
         Some(id) => {
             let computers = app.store.computers(caller.user.id).await?;
@@ -203,20 +221,15 @@ pub async fn start(
         }
         None => {}
     }
-    let plan = plan(&app, project, id).await?;
-    let gaps = plan.workflows.iter().flat_map(|workflow| {
-        let problems = [workflow.definition.faults(), workflow.definition.gaps()].concat();
-        issues(problems)
-    });
-    invalid(gaps.collect())?;
     let new = NewJob {
         user: caller.user.id,
         computer: start.computer,
+        schedule: None,
         project,
         workflow: id,
         version: workflow.version,
         task,
-        plan: serde_json::to_value(plan)?,
+        plan: ready_plan(&app, project, id).await?,
     };
     Ok(created(app.store.queue_run(new).await?))
 }

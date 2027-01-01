@@ -39,6 +39,7 @@ src/                  the server (axum)
   milestones.rs       requests for the milestones of projects
   workflows.rs        workflows of agents, their versions and runs; the server runs nothing
   runners.rs          programs that work off runs: their keys, the queue, questions to the user (store/runners.rs)
+  schedules.rs        starts workflows at set times: queues a run for a runner (store/schedules.rs)
   units.rs            requests for portfolios, programmes, roles, steps, documents and decisions
   db/                 one interface to PostgreSQL, MariaDB, SQL Server and Oracle; migrate.rs applies migrations/
   backup.rs           saves the database to a file and reads it back, also into another kind of database
@@ -141,6 +142,8 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   (`lock` in `src/store/runners.rs`), and each claim makes a new token, so a runner that has lost the run cannot write.
 - A computer of a user (`runners.user_id`) gets only runs that this user has started for just this one, and only with their sign-in
   (`Claimant::Computer`). Runs for a runner never go to a computer, nor the other way round.
+- A schedule starts runs while nobody watches, with the rights of its user: it keeps the workflow as this user has seen it, only they
+  change it, and their rights are checked at each time. `pass_schedule` moves the time and queues the run in one transaction.
 - The token of a run has the rights of its user in one project, and opens only `RUN_REQUESTS` in `src/auth/session.rs`. Add
   nothing there that deletes, answers questions or reaches beyond the project. What only people decide asks
   `Caller::is_person`.

@@ -8,6 +8,7 @@ mod milestones;
 mod plugins;
 mod projects;
 mod runners;
+mod schedules;
 mod settings;
 mod units;
 mod workflows;
@@ -20,6 +21,7 @@ pub use plugins::*;
 use projects::current;
 pub use projects::*;
 pub use runners::*;
+pub use schedules::*;
 pub use units::*;
 pub use workflows::*;
 

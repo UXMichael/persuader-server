@@ -7871,13 +7871,14 @@ dependencies = [
 
 [[package]]
 name = "persuader-server"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
  "axum",
  "base64 0.23.1",
  "chrono",
+ "chrono-tz",
  "clap",
  "dotenvy",
  "flate2",
@@ -7925,7 +7926,7 @@ dependencies = [
 
 [[package]]
 name = "persuader-server-desktop"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
