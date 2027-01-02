@@ -55,6 +55,8 @@ crates/persuader-agent/
 crates/persuader-client/
                       for every persuader tool: sign-in through the browser, `servers.json` with the servers, their tokens
                       in the keychain, device keys, requests
+crates/persuader-library/
+                      what the clients show of the model library: sources of models, what they offer, prices, and changes to them
 crates/persuader-package/
                       files of an extension on the way between server and tools; both check the paths with it
 crates/persuader-runs/

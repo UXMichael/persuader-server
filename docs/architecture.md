@@ -26,7 +26,10 @@ Neither the server, its runner nor the client builds, packs or starts the comman
 ```
 
 `persuader-runs`, `persuader-agent` and `persuader-adk` know nothing of a window, and the runner and the client use the same ones.
-The logic of an agent belongs there, never into the client.
+The logic of an agent belongs there, never into the client. `persuader-library` is the same for the model library.
+
+Two clients use these crates: persuader-workbench, and the native apps of
+[persuader-native-client](https://github.com/UXMichael/persuader-native-client) for Android, Windows, Linux and macOS.
 
 ## Tasks of the server
 

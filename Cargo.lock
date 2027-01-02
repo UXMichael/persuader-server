@@ -7794,6 +7794,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "persuader-library"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "persuader-config",
+ "persuader-models",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "which",
+]
+
+[[package]]
 name = "persuader-models"
 version = "0.3.0"
 dependencies = [
