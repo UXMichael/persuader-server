@@ -2,13 +2,14 @@
 name = "persuader-library"
 version = "0.1.0"
 edition = "2024"
-description = "The sources of models and what they offer, for the clients that show the model library"
+description = "Models for the clients: their sources, what they offer, and what they have used"
 license = "Apache-2.0"
 repository = "https://github.com/UXMichael/persuader-server"
 publish = false
 
 [dependencies]
 anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 persuader-config = { path = "../../core/crates/persuader-config" }
 # The library itself, which the agents read, too.
 persuader-models = { path = "../../core/crates/persuader-models" }

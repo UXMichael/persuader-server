@@ -5,6 +5,7 @@
 //! profiles. Keys never come here, only the names of their environment variables.
 
 mod list;
+pub mod usage;
 
 pub use list::{Provider, providers as list_providers};
 pub use persuader_models::library::{Model, Profile};
