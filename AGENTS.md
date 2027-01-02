@@ -120,7 +120,7 @@ cd web && pnpm typecheck && pnpm test && pnpm build
 - Interface: use Glut. A new component that is useful elsewhere goes into `packages/glut` of persuader-workbench,
   with stories. Texts are only in `web/src/locales/`, in both languages.
 - Each kind of thing (profile, project, topic, ...) has its own color and icon, from `web/src/kinds.tsx` only. Red, amber and
-  green are for states. The shape of a button is its `purpose`, see `workbench/packages/glut/README.md`.
+  green are for states and priorities. The shape of a button is its `purpose`, see `workbench/packages/glut/README.md`.
 - The skill `modern-web-guidance` (`.claude/skills/`, by Google Chrome) helps with HTML, CSS and browser APIs. Glut and
   the rules here come first: what it suggests becomes part of a Glut component with its tokens, without new
   dependencies or polyfills. The pages run in WebView2, WKWebView and WebKitGTK of the desktop app and in any browser, so
