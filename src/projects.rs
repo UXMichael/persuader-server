@@ -13,8 +13,8 @@ use crate::{
     pm2::{Phase, Status, UnitKind, UnitRole},
     profiles::check_names,
     store::{
-        Board, Comment, ItemDraft, Lane, Member, Milestone, Named, ORGANISATION, Person, PlacedItem, Project,
-        Role, RoleHolder, Team, TeamRole, Unit, WorkItem, given,
+        Board, Comment, ItemDraft, ItemRef, Kept, Lane, LinkedItem, Member, Milestone, Named, ORGANISATION,
+        Person, PlacedItem, Project, Role, RoleHolder, Team, TeamRole, Unit, WorkItem, given, link,
     },
     units::{Parent, check_move, check_parent, first_status, parent_of},
 };
@@ -26,11 +26,13 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, hash_map::Entry};
 use uuid::Uuid;
 
 const MAX_TITLE: usize = 200;
 const MAX_AGENT: usize = 40;
+/// Predecessors or successors of a work item.
+const MAX_LINKS: usize = 50;
 /// As in the crate persuader-boards.
 const MAX_TEXT: usize = 20_000;
 
@@ -48,6 +50,7 @@ pub fn router() -> Router<App> {
         .route("/api/v1/boards/{id}/items", post(create_item))
         .route("/api/v1/boards/{id}/items/{number}", put(update_item).delete(delete_item))
         .route("/api/v1/boards/{id}/items/{number}/move", post(move_item))
+        .route("/api/v1/boards/{id}/items/{number}/transfer", post(transfer_item))
         .route("/api/v1/boards/{id}/items/{number}/comments", get(comments).post(create_comment))
 }
 
@@ -575,6 +578,8 @@ struct BoardView {
     agents: Vec<String>,
     /// Those of the project.
     milestones: Vec<Milestone>,
+    /// Work items on all boards of the project that nobody has begun, which others can be linked to.
+    candidates: Vec<LinkedItem>,
     manage: bool,
     /// Whether the caller may change the work items.
     work: bool,
@@ -589,7 +594,11 @@ async fn holders(app: &App, project: Uuid) -> ApiResult<Vec<RoleHolder>> {
 async fn board_view(app: &App, board: Board, open: OpenProject) -> ApiResult<Json<BoardView>> {
     let mut members = members_by_team(app).await?;
     let teams = app.store.teams().await?.into_iter().filter(|team| open.teams.contains(&team.id));
-    let items = app.store.items(board.id).await?;
+    let mut items = app.store.items(board.id).await?;
+    let links = app.store.links(open.project.id).await?;
+    items.iter_mut().for_each(|item| link(item, board.id, &links));
+    let mut candidates = app.store.project_items(open.project.id).await?;
+    candidates.retain(|item| matches!(item.lane, Lane::Backlog | Lane::Ready));
     let mut agents = vec!["Claude".to_owned()];
     for agent in items.iter().filter_map(|item| item.agent.as_ref()) {
         if !agents.iter().any(|known| known.eq_ignore_ascii_case(agent)) {
@@ -606,6 +615,7 @@ async fn board_view(app: &App, board: Board, open: OpenProject) -> ApiResult<Jso
             .collect(),
         items,
         agents,
+        candidates,
         milestones: app.store.milestones(Some(open.project.id)).await?,
         roles: holders(app, open.project.id).await?,
         project: Named { id: open.project.id, name: open.project.name },
@@ -710,21 +720,106 @@ async fn work_of_agent(
         .filter_map(|project| OpenProject::new(&rights, project))
         .map(|open| (open.project.id, open.project.name))
         .collect();
-    let items = app.store.items_of_agent(of.agent.trim()).await?.into_iter();
-    let items = items.filter_map(|placed| {
-        let name = open.get(&placed.project_id)?.clone();
-        Some(AgentItem { project: Named { id: placed.project_id, name }, placed })
+    let mut items = Vec::new();
+    let mut links = HashMap::new();
+    for mut placed in app.store.items_of_agent(of.agent.trim()).await? {
+        let id = placed.project_id;
+        let Some(name) = open.get(&id).cloned() else { continue };
+        if let Entry::Vacant(entry) = links.entry(id) {
+            entry.insert(app.store.links(id).await?);
+        }
+        link(&mut placed.item, placed.board.id, &links[&id]);
+        items.push(AgentItem { project: Named { id, name }, placed });
+    }
+    Ok(Json(items))
+}
+
+/// Whether somebody can get work in a project.
+async fn can_work(app: &App, open: &OpenProject, user: Uuid) -> ApiResult<bool> {
+    if holders(app, open.project.id).await?.iter().any(|holder| holder.id == user && holder.active) {
+        return Ok(true);
+    }
+    let members = members_by_team(app).await?;
+    let mut people = open.teams.iter().filter_map(|team| members.get(team)).flatten();
+    Ok(people.any(|member| member.id == user && member.active))
+}
+
+/// Whether an item waits for itself over others; `links` has who waits for whom.
+fn is_circle(start: ItemRef, links: &[(ItemRef, ItemRef)]) -> bool {
+    let (mut next, mut seen) = (vec![start], HashSet::new());
+    while let Some(item) = next.pop() {
+        for (_, before) in links.iter().filter(|(after, _)| *after == item) {
+            if *before == start {
+                return true;
+            }
+            if seen.insert(*before) {
+                next.push(*before);
+            }
+        }
+    }
+    false
+}
+
+/// Checks the predecessors and successors of a draft; `number` is None for a new item.
+async fn check_links(
+    app: &App,
+    open: &OpenProject,
+    board: &Board,
+    number: Option<i64>,
+    draft: &ItemDraft,
+) -> ApiResult<Vec<Issue>> {
+    let (predecessors, successors) = (&draft.predecessors, &draft.successors);
+    if predecessors.is_none() && successors.is_none() {
+        return Ok(Vec::new());
+    }
+    // No item has the number 0.
+    let own = ItemRef { board_id: board.id, number: number.unwrap_or(0) };
+    let items: HashSet<_> =
+        app.store.project_items(open.project.id).await?.iter().map(LinkedItem::place).collect();
+    let mut issues = Vec::new();
+    for (path, list) in [("predecessors", predecessors), ("successors", successors)] {
+        let list = list.as_deref().unwrap_or_default();
+        if list.len() > MAX_LINKS {
+            issues.push(Issue { path: path.into(), message: format!("Must be at most {MAX_LINKS}.") });
+        }
+        if list.iter().any(|item| *item == own || !items.contains(item)) {
+            let message = "The project has no such other work item.".into();
+            issues.push(Issue { path: path.into(), message });
+        }
+    }
+    if !issues.is_empty() {
+        return Ok(issues);
+    }
+    let links = app.store.links(open.project.id).await?;
+    let mut links: Vec<_> = links.iter().map(|link| (link.after.place(), link.before.place())).collect();
+    links.retain(|(after, before)| {
+        !(predecessors.is_some() && *after == own || successors.is_some() && *before == own)
     });
-    Ok(Json(items.collect()))
+    links.extend(predecessors.iter().flatten().map(|before| (own, *before)));
+    links.extend(successors.iter().flatten().map(|after| (*after, own)));
+    if is_circle(own, &links) {
+        let path = if predecessors.is_some() { "predecessors" } else { "successors" };
+        let message = "The work items would wait for each other.".into();
+        issues.push(Issue { path: path.into(), message });
+    }
+    Ok(issues)
+}
+
+/// Each item once.
+fn once(items: Option<Vec<ItemRef>>) -> Option<Vec<ItemRef>> {
+    Some(items?.into_iter().collect::<BTreeSet<_>>().into_iter().collect())
 }
 
 /// Trims and checks a draft. `before` is the item until now: whoever has it may have left the team since.
 async fn check_item(
     app: &App,
+    board: &Board,
     open: &OpenProject,
     draft: ItemDraft,
     before: Option<&WorkItem>,
 ) -> ApiResult<ItemDraft> {
+    let draft =
+        ItemDraft { predecessors: once(draft.predecessors), successors: once(draft.successors), ..draft };
     let title = draft.title.split_whitespace().collect::<Vec<_>>().join(" ");
     let description = draft.description.trim().to_owned();
     let mut issues = Vec::new();
@@ -735,17 +830,12 @@ async fn check_item(
     issues.extend(check_text("description", &description));
     if let Some(assignee) = draft.assignee_id
         && draft.assignee_id != before.and_then(|item| item.assignee_id)
+        && !can_work(app, open, assignee).await?
     {
-        let members = members_by_team(app).await?;
-        let roles = holders(app, open.project.id).await?;
-        let mut people = open.teams.iter().filter_map(|team| members.get(team)).flatten();
-        let has_role = roles.iter().any(|holder| holder.id == assignee && holder.active);
-        if !has_role && !people.any(|member| member.id == assignee && member.active) {
-            issues.push(Issue {
-                path: "assignee_id".into(),
-                message: "The user has no team and no role in the project.".into(),
-            });
-        }
+        issues.push(Issue {
+            path: "assignee_id".into(),
+            message: "The user has no team and no role in the project.".into(),
+        });
     }
     let kept = before.and_then(|item| item.milestone_id);
     let milestone_id = draft.milestone_id.unwrap_or(kept);
@@ -757,6 +847,7 @@ async fn check_item(
             message: "The project has no such milestone.".into(),
         });
     }
+    issues.extend(check_links(app, open, board, before.map(|item| item.number), &draft).await?);
     let agent = match draft.assignee_id {
         // Somebody or an agent works on it, not both.
         Some(_) => None,
@@ -860,7 +951,7 @@ async fn create_item(
 ) -> ApiResult<(StatusCode, Json<CreatedItem>)> {
     let (board, open) = work_board(&app, &caller, id).await?;
     allowed(caller.is_person() || new.lane != Lane::Done)?;
-    let draft = check_item(&app, &open, new.draft, None).await?;
+    let draft = check_item(&app, &board, &open, new.draft, None).await?;
     let input = async || {
         let items = app.store.items(id).await?;
         let mut input = plugin_input(&caller, &board, &open, &items);
@@ -888,7 +979,7 @@ async fn update_item(
     let (board, open) = work_board(&app, &caller, id).await?;
     let items = app.store.items(id).await?;
     let item = items.iter().find(|item| item.number == number).ok_or(ApiError::NotFound)?;
-    let draft = check_item(&app, &open, change.draft, Some(item)).await?;
+    let draft = check_item(&app, &board, &open, change.draft, Some(item)).await?;
     let input = async || {
         let mut input = plugin_input(&caller, &board, &open, &items);
         input["item"] = draft_input(&draft, Some(number), item.lane);
@@ -931,6 +1022,49 @@ async fn move_item(
     }
     app.store.move_item(id, number, to.lane, to.before).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Transfer {
+    board_id: Uuid,
+}
+
+/// Moves an item to another board, also of another project. There it loses what only its project has: the milestone,
+/// the links, and an assignee who does not work in the other one.
+async fn transfer_item(
+    State(app): State<App>,
+    Active(caller): Active,
+    Path((id, number)): Path<(Uuid, i64)>,
+    Json(to): Json<Transfer>,
+) -> ApiResult<Json<CreatedItem>> {
+    let (_, from) = work_board(&app, &caller, id).await?;
+    let (board, open) = work_board(&app, &caller, to.board_id).await?;
+    if board.id == id {
+        return Err(ApiError::BadRequest("The work item is on this board already."));
+    }
+    let items = app.store.items(id).await?;
+    let mut item = items.into_iter().find(|item| item.number == number).ok_or(ApiError::NotFound)?;
+    allowed(caller.is_person() || item.lane != Lane::Done)?;
+    let same_project = from.project.id == open.project.id;
+    let assignee = match item.assignee_id {
+        Some(assignee) => same_project || can_work(&app, &open, assignee).await?,
+        None => true,
+    };
+    let kept = Kept { assignee, milestone: same_project, links: same_project };
+    item.assignee_id = item.assignee_id.filter(|_| kept.assignee);
+    item.milestone_id = item.milestone_id.filter(|_| kept.milestone);
+    // For the other board it is a new one.
+    let input = async || {
+        let items = app.store.items(board.id).await?;
+        let mut input = plugin_input(&caller, &board, &open, &items);
+        input["item"] = item_input(&item);
+        input["item"]["number"] = Value::Null;
+        Ok(input)
+    };
+    app.plugins.check(Event::SaveItem, input).await?;
+    let number = app.store.transfer_item(ItemRef { board_id: id, number }, board.id, kept).await?;
+    Ok(Json(CreatedItem { number }))
 }
 
 async fn delete_item(

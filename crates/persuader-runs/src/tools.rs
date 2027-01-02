@@ -132,7 +132,18 @@ struct Item {
     milestone_id: Option<Uuid>,
     #[serde(default)]
     attachments: i64,
+    /// What it waits for. Servers before version 0.37 do not send it.
+    #[serde(default)]
+    predecessors: Vec<Predecessor>,
     version: i64,
+}
+
+#[derive(Deserialize)]
+struct Predecessor {
+    /// The name of its board.
+    board: String,
+    number: i64,
+    lane: String,
 }
 
 #[derive(Deserialize)]
@@ -878,6 +889,9 @@ fn line(item: &Item, milestones: &[Milestone]) -> String {
     }
     if let Some(agent) = &item.agent {
         let _ = write!(more, ", for {agent}");
+    }
+    for Predecessor { board, number, .. } in item.predecessors.iter().filter(|before| before.lane != DONE) {
+        let _ = write!(more, ", blocked by #{number} on \"{board}\"");
     }
     format!("#{} {} in {}: \"{}\"{more}{leads_to}\n", item.number, item.kind, item.lane, item.title)
 }

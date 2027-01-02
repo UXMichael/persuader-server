@@ -48,7 +48,7 @@ request -> router (main.rs) -> who is it? (auth/session.rs) -> handler (projects
 | Accounts, sign-in | `users`, `identities`, `sessions`, `login_attempts`, `device_grants` | `auth/`, `api.rs`, `store.rs` |
 | Environment profiles | `profiles` | `profiles.rs` |
 | Teams and projects | `teams`, `team_members`, `projects`, `project_teams` | `projects.rs`, `store/projects.rs` |
-| Boards | `boards`, `work_items`, `work_item_comments`, `work_item_attachments`, `milestones` | `projects.rs`, `attachments.rs`, `milestones.rs` |
+| Boards | `boards`, `work_items`, `work_item_comments`, `work_item_attachments`, `work_item_links`, `milestones` | `projects.rs`, `attachments.rs`, `milestones.rs` |
 | PM² | `portfolios`, `programmes`, `units`, `unit_roles`, `unit_documents`, `unit_decisions` | `units.rs`, `pm2.rs` |
 | Knowledge | `topics`, `topic_members`, `project_topics`, `documents`, `passages`, `document_words`, `embeddings` | `knowledge/` |
 | Workflows | `workflow_agents`, `workflows`, `workflow_versions`, `workflow_runs` | `workflows.rs`, format in `crates/persuader-workflows` |
