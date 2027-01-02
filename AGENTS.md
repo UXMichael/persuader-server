@@ -172,6 +172,7 @@ cd web && pnpm typecheck && pnpm test && pnpm build
   agent, not both.
 - `ProjectAccess` of an agent says which tools the workbench gives it, no more: the server only knows the user behind a
   request, and decides by their rights.
+- `work_item_links.before_board_id` and `before_number` have no foreign key either: read links only through `Store::links`.
 - `work_items.milestone_id` has no foreign key (SQL Server): read it only through a join with `milestones`.
 - `units` has a row for a project or the organisation only once somebody needs it (`lock` in `src/store/units.rs`).
 - Secrets: tokens, codes and states are stored as hashes. Never log them. Profiles hold no API keys. No secret on

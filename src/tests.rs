@@ -1397,6 +1397,167 @@ async fn work_items_have_attachments() {
 }
 
 #[tokio::test]
+async fn work_items_wait_for_others_of_their_project() {
+    let db = ready().await;
+    let app = app(&db, &[]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let (bob_id, bob) = user(&app, "bob", Role::User).await;
+    let project = team_project(&app, &admin, &[bob_id]).await;
+    let sprint = create(&app, &format!("{project}/boards"), &admin, json!({ "name": "Sprint" })).await;
+    let later = create(&app, &format!("{project}/boards"), &admin, json!({ "name": "Later" })).await;
+    let foreign = create(&app, "/api/v1/projects", &admin, json!({ "name": "Other", "teams": [] })).await;
+    let foreign =
+        create(&app, &format!("/api/v1/projects/{foreign}/boards"), &admin, json!({ "name": "x" })).await;
+    let items = |board: &str| format!("/api/v1/boards/{board}/items");
+    let new = |title: &str, lane: &str| json!({ "kind": "task", "title": title, "lane": lane });
+    for (board, title, lane) in [
+        (&sprint, "one", "ready"),
+        (&sprint, "two", "backlog"),
+        (&sprint, "busy", "in_progress"),
+        (&later, "three", "backlog"),
+        (&foreign, "secret", "backlog"),
+    ] {
+        assert_eq!(status(&app, Method::POST, &items(board), &admin, new(title, lane)).await, 201);
+    }
+    let seen = async |board: &str| read(&app, &format!("/api/v1/boards/{board}"), &bob).await.body;
+    let titles = |list: &Value| {
+        let list = list.as_array().unwrap().iter();
+        list.map(|it| it["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    // What nobody has begun, on all boards of the project.
+    assert_eq!(titles(&seen(&sprint).await["candidates"]), ["three", "one", "two"]);
+
+    let at = |board: &str, number: i64| json!({ "board_id": board, "number": number });
+    let change = |title: &str, version: i64, links: Value| {
+        let mut change = json!({ "kind": "task", "title": title, "version": version });
+        change.as_object_mut().unwrap().extend(links.as_object().unwrap().clone());
+        change
+    };
+    let put = async |board: &str, number: i64, change: Value| {
+        status(&app, Method::PUT, &format!("{}/{number}", items(board)), &bob, change).await
+    };
+    let of = async |board: &str, number: i64| {
+        let items = seen(board).await["items"].take();
+        let found = items.as_array().unwrap().iter().find(|item| item["number"] == number).unwrap().clone();
+        (titles(&found["predecessors"]), titles(&found["successors"]))
+    };
+    let revision = async |board: &str| seen(board).await["revision"].as_i64().unwrap();
+    let before = revision(&later).await;
+    let links = json!({ "predecessors": [at(&later, 1), at(&later, 1)], "successors": [at(&sprint, 2)] });
+    assert_eq!(put(&sprint, 1, change("one", 1, links)).await, 204);
+    assert_eq!(of(&sprint, 1).await, (vec!["three".to_owned()], vec!["two".to_owned()]));
+    assert_eq!(of(&later, 1).await, (vec![], vec!["one".to_owned()]));
+    // The other board shows it, too, and hears when what it waits for moves on.
+    assert!(revision(&later).await > before);
+    let before = revision(&sprint).await;
+    let done = json!({ "lane": "done", "before": null });
+    assert_eq!(status(&app, Method::POST, &format!("{}/1/move", items(&later)), &bob, done).await, 204);
+    assert!(revision(&sprint).await > before);
+
+    // Not itself, nothing of another project, and no circle.
+    for wrong in [at(&sprint, 1), at(&sprint, 2), at(&sprint, 9), at(&foreign, 1)] {
+        let wrong = change("one", 2, json!({ "predecessors": [wrong] }));
+        assert_eq!(put(&sprint, 1, wrong).await, 422);
+    }
+    assert_eq!(put(&later, 1, change("three", 1, json!({ "predecessors": [at(&sprint, 2)] }))).await, 422);
+    let mut between = new("between", "backlog");
+    between["predecessors"] = json!([at(&sprint, 2)]);
+    between["successors"] = json!([at(&later, 1)]);
+    assert_eq!(status(&app, Method::POST, &items(&sprint), &bob, between.clone()).await, 422);
+    between["successors"] = json!([]);
+    assert_eq!(status(&app, Method::POST, &items(&sprint), &bob, between).await, 201);
+    assert_eq!(of(&sprint, 4).await.0, ["two"]);
+
+    // A client that knows no links changes none, and an agent learns what its work waits for.
+    let agent = change("One", 2, json!({ "agent": "Claude" }));
+    assert_eq!(put(&sprint, 1, agent).await, 204);
+    assert_eq!(of(&sprint, 1).await, (vec!["three".to_owned()], vec!["two".to_owned()]));
+    let work = read(&app, "/api/v1/work?agent=Claude", &bob).await.body;
+    assert_eq!((&work[0]["predecessors"][0]["lane"], work.as_array().unwrap().len()), (&json!("done"), 1));
+
+    // Links go with either item, and with the board.
+    assert_eq!(status(&app, Method::DELETE, &format!("{}/2", items(&sprint)), &bob, Value::Null).await, 204);
+    assert_eq!((of(&sprint, 1).await.1, of(&sprint, 4).await.0), (vec![], vec![]));
+    let board = format!("/api/v1/boards/{later}");
+    assert_eq!(status(&app, Method::DELETE, &board, &admin, Value::Null).await, 204);
+    assert_eq!(of(&sprint, 1).await, (vec![], vec![]));
+}
+
+#[tokio::test]
+async fn work_items_move_to_other_boards_with_all_they_have() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let db = ready().await;
+    let app = app(&db, &[]);
+    let (_, admin) = user(&app, "ada", Role::Admin).await;
+    let (bob_id, bob) = user(&app, "bob", Role::User).await;
+    let (_, eve) = user(&app, "eve", Role::User).await;
+    let project = team_project(&app, &admin, &[bob_id]).await;
+    let other = create(&app, "/api/v1/projects", &admin, json!({ "name": "Other", "teams": [] })).await;
+    let other = format!("/api/v1/projects/{other}");
+    let sprint = create(&app, &format!("{project}/boards"), &admin, json!({ "name": "Sprint" })).await;
+    let later = create(&app, &format!("{project}/boards"), &admin, json!({ "name": "Later" })).await;
+    let foreign = create(&app, &format!("{other}/boards"), &admin, json!({ "name": "Foreign" })).await;
+    let beta = create(&app, &format!("{project}/milestones"), &bob, json!({ "name": "Beta" })).await;
+    let items = |board: &str| format!("/api/v1/boards/{board}/items");
+    let mut new = json!({ "kind": "bug", "title": "one", "lane": "ready", "priority": "must",
+                          "assignee_id": bob_id, "milestone_id": beta });
+    assert_eq!(status(&app, Method::POST, &items(&sprint), &bob, new.clone()).await, 201);
+    for (key, title) in [("predecessors", "after"), ("successors", "before")] {
+        new["title"] = json!(title);
+        new[key] = json!([{ "board_id": sprint, "number": 1 }]);
+        assert_eq!(status(&app, Method::POST, &items(&sprint), &bob, new.clone()).await, 201);
+        new.as_object_mut().unwrap().remove(key);
+    }
+    new["title"] = json!("first");
+    assert_eq!(status(&app, Method::POST, &items(&later), &bob, new).await, 201);
+    let first = format!("{}/1", items(&sprint));
+    let comment = json!({ "text": "hi" });
+    assert_eq!(status(&app, Method::POST, &format!("{first}/comments"), &bob, comment).await, 201);
+    let file = json!({ "name": "a.txt", "content": STANDARD.encode("x") });
+    create(&app, &format!("{first}/attachments"), &bob, file).await;
+
+    let transfer = async |item: &str, to: &str, who: &str| {
+        send(&app, Method::POST, &format!("{item}/transfer"), who, json!({ "board_id": to })).await
+    };
+    assert_eq!(transfer(&first, &later, &eve).await.status, 404);
+    assert_eq!(transfer(&first, &foreign, &bob).await.status, 404);
+    assert_eq!(transfer(&first, &sprint, &bob).await.status, 400);
+    assert_eq!(transfer(&format!("{}/9", items(&sprint)), &later, &bob).await.status, 404);
+
+    let seen = async |board: &str, number: i64| {
+        let items = read(&app, &format!("/api/v1/boards/{board}"), &admin).await.body["items"].take();
+        items.as_array().unwrap().iter().find(|item| item["number"] == number).cloned()
+    };
+    let before = seen(&sprint, 1).await.unwrap();
+    assert_eq!(transfer(&first, &later, &bob).await.body["number"], 2);
+    assert_eq!(seen(&sprint, 1).await, None);
+    let mut after = seen(&later, 2).await.unwrap();
+    assert_eq!(
+        (&after["predecessors"][0]["title"], &after["successors"][0]["title"]),
+        (&json!("before"), &json!("after"))
+    );
+    assert_eq!(seen(&sprint, 2).await.unwrap()["predecessors"][0]["board"], "Later");
+    after["number"] = json!(1);
+    after["updated_at"] = before["updated_at"].clone();
+    assert_eq!(after, before);
+    let moved = format!("{}/2", items(&later));
+    assert_eq!(read(&app, &format!("{moved}/comments"), &bob).await.body[0]["text"], "hi");
+    assert_eq!(read(&app, &format!("{moved}/attachments"), &bob).await.body[0]["name"], "a.txt");
+
+    // Another project has neither its milestone nor its people, and learns nothing of the other items.
+    assert_eq!(transfer(&moved, &foreign, &admin).await.body["number"], 1);
+    let last = seen(&foreign, 1).await.unwrap();
+    assert_eq!((&last["assignee_id"], &last["milestone_id"]), (&Value::Null, &Value::Null));
+    assert_eq!((&last["predecessors"], &last["successors"]), (&json!([]), &json!([])));
+    assert_eq!(
+        (&last["comments"], &last["attachments"], &last["priority"]),
+        (&json!(1), &json!(1), &json!("must"))
+    );
+    assert_eq!(seen(&sprint, 2).await.unwrap()["predecessors"], json!([]));
+    assert_eq!(seen(&sprint, 3).await.unwrap()["successors"], json!([]));
+}
+
+#[tokio::test]
 async fn items_created_at_the_same_time_get_their_own_numbers() {
     let db = ready().await;
     let app = app(&db, &[]);
@@ -2130,6 +2291,13 @@ async fn plugins_check_work_items_with_what_is_on_the_board() {
     let refused = input(send(&app, Method::PUT, &format!("{items}/1"), &admin, change).await, "saver");
     assert_eq!((&refused["item"]["title"], &refused["before"]["title"]), (&json!("One"), &json!("one")));
     assert_eq!((&refused["item"]["kind"], &refused["before"]["kind"]), (&json!("bug"), &json!("task")));
+
+    // For another board a moved item is a new one.
+    let other =
+        create(&app, &format!("/api/v1/projects/{project}/boards"), &admin, json!({ "name": "Later" })).await;
+    let to = json!({ "board_id": other });
+    let refused = input(send(&app, Method::POST, &format!("{items}/1/transfer"), &admin, to).await, "saver");
+    assert_eq!((&refused["item"]["number"], &refused["board"]["name"]), (&Value::Null, &json!("Later")));
 
     let all = read(&app, &format!("/api/v1/boards/{board}"), &admin).await.body["items"].take();
     assert_eq!(all.as_array().unwrap().len(), 3);

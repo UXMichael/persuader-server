@@ -10,7 +10,7 @@ use crate::{
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -136,6 +136,43 @@ pub struct WorkItem {
     pub version: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// What it waits for, and what waits for it. Empty until [`link`] has filled them.
+    pub predecessors: Vec<LinkedItem>,
+    pub successors: Vec<LinkedItem>,
+}
+
+/// Where a work item is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemRef {
+    pub board_id: Uuid,
+    pub number: i64,
+}
+
+/// What others show of a work item that they wait for or that waits for them.
+#[derive(Debug, Clone, Serialize)]
+pub struct LinkedItem {
+    pub board_id: Uuid,
+    /// The name of the board.
+    pub board: String,
+    pub number: i64,
+    pub title: String,
+    pub lane: Lane,
+}
+
+/// `after` waits for `before`.
+#[derive(Debug, Clone)]
+pub struct Link {
+    pub after: LinkedItem,
+    pub before: LinkedItem,
+}
+
+/// What a work item keeps on another board.
+#[derive(Debug, Clone, Copy)]
+pub struct Kept {
+    pub assignee: bool,
+    pub milestone: bool,
+    pub links: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -164,6 +201,11 @@ pub struct ItemDraft {
     pub agent: Option<Option<String>>,
     #[serde(default, deserialize_with = "given")]
     pub priority: Option<Option<Priority>>,
+    /// Without these two it keeps its links, as clients before version 0.37 expect.
+    #[serde(default)]
+    pub predecessors: Option<Vec<ItemRef>>,
+    #[serde(default)]
+    pub successors: Option<Vec<ItemRef>>,
 }
 
 /// An item with the board it is on.
@@ -276,8 +318,37 @@ impl WorkItem {
             version: row.get("version")?,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
+            predecessors: Vec::new(),
+            successors: Vec::new(),
         })
     }
+}
+
+impl LinkedItem {
+    pub fn place(&self) -> ItemRef {
+        ItemRef { board_id: self.board_id, number: self.number }
+    }
+
+    /// From columns whose names begin with `prefix`.
+    fn read(row: &Row, prefix: &str) -> db::Result<Self> {
+        let name = |column: &str| format!("{prefix}{column}");
+        Ok(Self {
+            board_id: row.get(&name("board_id"))?,
+            board: row.get(&name("board"))?,
+            number: row.get(&name("item_number"))?,
+            title: row.get(&name("title"))?,
+            lane: Lane::read(row, &name("lane"))?,
+        })
+    }
+}
+
+/// Tells an item on this board what it waits for and what waits for it.
+pub fn link(item: &mut WorkItem, board: Uuid, links: &[Link]) {
+    let own = ItemRef { board_id: board, number: item.number };
+    let of = |link: &&Link| link.after.place() == own;
+    item.predecessors = links.iter().filter(of).map(|link| link.before.clone()).collect();
+    let of = |link: &&Link| link.before.place() == own;
+    item.successors = links.iter().filter(of).map(|link| link.after.clone()).collect();
 }
 
 impl Comment {
@@ -521,8 +592,11 @@ impl Store {
     }
 
     pub async fn delete_board(&self, id: Uuid) -> ApiResult<()> {
-        found(self.db.execute("DELETE FROM boards WHERE id = $1", values![id]).await?)?;
-        self.tell().await;
+        let mut transaction = self.db.begin().await?;
+        found(transaction.execute("DELETE FROM boards WHERE id = $1", values![id]).await?)?;
+        // Nothing waits for them any more.
+        transaction.execute("DELETE FROM work_item_links WHERE before_board_id = $1", values![id]).await?;
+        self.commit(transaction).await?;
         Ok(())
     }
 
@@ -563,6 +637,43 @@ impl Store {
         })
     }
 
+    /// Which items of a project wait for which.
+    pub async fn links(&self, project: Uuid) -> Result<Vec<Link>> {
+        const SQL: &str =
+            "SELECT a.board_id AS a_board_id, ab.name AS a_board, a.item_number AS a_item_number,
+                 a.title AS a_title, a.lane AS a_lane, p.board_id AS p_board_id, pb.name AS p_board,
+                 p.item_number AS p_item_number, p.title AS p_title, p.lane AS p_lane
+             FROM work_item_links l
+                 JOIN work_items a ON a.board_id = l.board_id AND a.item_number = l.item_number
+                 JOIN boards ab ON ab.id = a.board_id
+                 JOIN work_items p ON p.board_id = l.before_board_id AND p.item_number = l.before_number
+                 JOIN boards pb ON pb.id = p.board_id
+             WHERE ab.project_id = $1 AND pb.project_id = $1
+             ORDER BY lower(pb.name), p.item_number, lower(ab.name), a.item_number";
+        all(self.db.query(SQL, values![project]).await?, |row| {
+            Ok(Link { after: LinkedItem::read(row, "a_")?, before: LinkedItem::read(row, "p_")? })
+        })
+    }
+
+    /// All work items of a project in short, by board and number.
+    pub async fn project_items(&self, project: Uuid) -> Result<Vec<LinkedItem>> {
+        const SQL: &str = "SELECT i.board_id, b.name AS board, i.item_number, i.title, i.lane
+                           FROM work_items i JOIN boards b ON b.id = i.board_id
+                           WHERE b.project_id = $1 ORDER BY lower(b.name), b.id, i.item_number";
+        all(self.db.query(SQL, values![project]).await?, |row| LinkedItem::read(row, ""))
+    }
+
+    /// The boards that show something of an item: its own and those of the items it is linked to.
+    async fn boards_around(&self, item: ItemRef) -> Result<BTreeSet<Uuid>> {
+        const SQL: &str = "SELECT before_board_id AS other FROM work_item_links
+                           WHERE board_id = $1 AND item_number = $2
+                           UNION SELECT board_id AS other FROM work_item_links
+                           WHERE before_board_id = $1 AND before_number = $2";
+        let rows = self.db.query(SQL, values![item.board_id, item.number]).await?;
+        let others: Vec<Uuid> = all(rows, |row| row.get("other"))?;
+        Ok(others.into_iter().chain([item.board_id]).collect())
+    }
+
     /// Puts a new item at the end of a lane and returns its number.
     pub async fn create_item(
         &self,
@@ -572,14 +683,12 @@ impl Store {
         draft: &ItemDraft,
     ) -> ApiResult<i64> {
         let mut transaction = self.db.begin().await?;
-        // It locks the board, so that two new items get different numbers and places.
-        const COUNT: &str =
-            "UPDATE boards SET last_item = last_item + 1, revision = revision + 1 WHERE id = $1";
-        found(transaction.execute(COUNT, values![board]).await?)?;
-        let row = transaction.query_one("SELECT last_item FROM boards WHERE id = $1", values![board]).await?;
-        let number: i64 = row.ok_or(ApiError::NotFound)?.get("last_item")?;
+        let mut boards = linked_boards(draft);
+        boards.insert(board);
+        touch_all(&mut transaction, &boards).await?;
+        let number = next_number(&mut transaction, board).await?;
         let position = end_of(&mut transaction, board, lane).await?;
-        let ItemDraft { kind, title, description, assignee_id, milestone_id, agent, priority } = draft;
+        let ItemDraft { kind, title, description, assignee_id, milestone_id, agent, priority, .. } = draft;
         let (milestone_id, priority) = (milestone_id.flatten(), priority.flatten().map(Priority::word));
         let agent = agent.clone().flatten();
         transaction
@@ -604,6 +713,7 @@ impl Store {
                 ],
             )
             .await?;
+        write_links(&mut transaction, ItemRef { board_id: board, number }, draft).await?;
         self.commit(transaction).await?;
         Ok(number)
     }
@@ -618,7 +728,7 @@ impl Store {
         const SQL: &str = "UPDATE work_items SET kind = $4, title = $5, description = $6, assignee_id = $7,
                                milestone_id = $8, agent = $9, priority = $10, version = version + 1, updated_at = {now}
                            WHERE board_id = $1 AND item_number = $2 AND version = $3";
-        let ItemDraft { kind, title, description, assignee_id, milestone_id, agent, priority } = draft;
+        let ItemDraft { kind, title, description, assignee_id, milestone_id, agent, priority, .. } = draft;
         let (milestone_id, priority) = (milestone_id.flatten(), priority.flatten().map(Priority::word));
         let agent = agent.clone().flatten();
         let values = values![
@@ -633,9 +743,13 @@ impl Store {
             agent,
             priority
         ];
+        let own = ItemRef { board_id: board, number };
+        let mut boards = self.boards_around(own).await?;
+        boards.append(&mut linked_boards(draft));
         let mut transaction = self.db.begin().await?;
-        touch(&mut transaction, board).await?;
+        touch_all(&mut transaction, &boards).await?;
         current(transaction.execute(SQL, values).await?)?;
+        write_links(&mut transaction, own, draft).await?;
         self.commit(transaction).await?;
         Ok(())
     }
@@ -652,9 +766,11 @@ impl Store {
         if before == Some(number) {
             return Ok(());
         }
+        // Those of its successors show whether they still wait.
+        let boards = self.boards_around(ItemRef { board_id: board, number }).await?;
         let mut transaction = self.db.begin().await?;
         // It also locks the board: places are given one after the other.
-        touch(&mut transaction, board).await?;
+        touch_all(&mut transaction, &boards).await?;
         let place: Option<i64> = match before {
             Some(before) => {
                 const SQL: &str =
@@ -684,12 +800,70 @@ impl Store {
     }
 
     pub async fn delete_item(&self, board: Uuid, number: i64) -> ApiResult<()> {
-        const SQL: &str = "DELETE FROM work_items WHERE board_id = $1 AND item_number = $2";
+        let boards = self.boards_around(ItemRef { board_id: board, number }).await?;
         let mut transaction = self.db.begin().await?;
-        touch(&mut transaction, board).await?;
-        found(transaction.execute(SQL, values![board, number]).await?)?;
+        touch_all(&mut transaction, &boards).await?;
+        found(transaction.execute(DELETE_ITEM, values![board, number]).await?)?;
+        transaction.execute(DELETE_SUCCESSORS, values![board, number]).await?;
         self.commit(transaction).await?;
         Ok(())
+    }
+
+    /// Puts an item with its comments and attachments at the end of its lane on another board and returns its number
+    /// there.
+    pub async fn transfer_item(&self, item: ItemRef, to: Uuid, kept: Kept) -> ApiResult<i64> {
+        let ItemRef { board_id: from, number } = item;
+        let mut boards = self.boards_around(item).await?;
+        boards.insert(to);
+        let mut transaction = self.db.begin().await?;
+        touch_all(&mut transaction, &boards).await?;
+        const LANE: &str = "SELECT lane FROM work_items WHERE board_id = $1 AND item_number = $2";
+        let row = transaction.query_one(LANE, values![from, number]).await?.ok_or(ApiError::NotFound)?;
+        let position = end_of(&mut transaction, to, Lane::read(&row, "lane")?).await?;
+        let new = next_number(&mut transaction, to).await?;
+        // Comments and attachments refer to the item, so the new one has to be there before the old one goes.
+        const COPY: &str = "INSERT INTO work_items
+                 (board_id, item_number, kind, title, description, lane, position, assignee_id, author_id,
+                  milestone_id, agent, priority, version, created_at, updated_at)
+             SELECT $3, $4, kind, title, description, lane, $5, assignee_id, author_id,
+                  milestone_id, agent, priority, version, created_at, {now}
+             FROM work_items WHERE board_id = $1 AND item_number = $2";
+        found(transaction.execute(COPY, values![from, number, to, new, position]).await?)?;
+        for (keeps, statement) in [
+            (
+                kept.assignee,
+                "UPDATE work_items SET assignee_id = NULL WHERE board_id = $1 AND item_number = $2",
+            ),
+            (
+                kept.milestone,
+                "UPDATE work_items SET milestone_id = NULL WHERE board_id = $1 AND item_number = $2",
+            ),
+        ] {
+            if !keeps {
+                transaction.execute(statement, values![to, new]).await?;
+            }
+        }
+        for statement in [
+            "UPDATE work_item_comments SET board_id = $3, item_number = $4 WHERE board_id = $1 AND item_number = $2",
+            "UPDATE work_item_attachments SET board_id = $3, item_number = $4
+             WHERE board_id = $1 AND item_number = $2",
+        ] {
+            transaction.execute(statement, values![from, number, to, new]).await?;
+        }
+        if kept.links {
+            for statement in [
+                "UPDATE work_item_links SET board_id = $3, item_number = $4 WHERE board_id = $1 AND item_number = $2",
+                "UPDATE work_item_links SET before_board_id = $3, before_number = $4
+                 WHERE before_board_id = $1 AND before_number = $2",
+            ] {
+                transaction.execute(statement, values![from, number, to, new]).await?;
+            }
+        } else {
+            transaction.execute(DELETE_SUCCESSORS, values![from, number]).await?;
+        }
+        found(transaction.execute(DELETE_ITEM, values![from, number]).await?)?;
+        self.commit(transaction).await?;
+        Ok(new)
     }
 
     pub async fn comments(&self, board: Uuid, number: i64) -> Result<Vec<Comment>> {
@@ -709,6 +883,62 @@ impl Store {
         self.commit(transaction).await?;
         Ok(())
     }
+}
+
+/// Its comments, attachments and links to predecessors go with it.
+const DELETE_ITEM: &str = "DELETE FROM work_items WHERE board_id = $1 AND item_number = $2";
+const DELETE_SUCCESSORS: &str =
+    "DELETE FROM work_item_links WHERE before_board_id = $1 AND before_number = $2";
+
+/// The boards of the items that a draft names.
+fn linked_boards(draft: &ItemDraft) -> BTreeSet<Uuid> {
+    [&draft.predecessors, &draft.successors]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|item| item.board_id)
+        .collect()
+}
+
+/// Replaces the links that a draft gives.
+async fn write_links(transaction: &mut Transaction, own: ItemRef, draft: &ItemDraft) -> db::Result<()> {
+    // An item that was deleted meanwhile is left out.
+    const INSERT: &str = "INSERT INTO work_item_links (board_id, item_number, before_board_id, before_number)
+                          SELECT a.board_id, a.item_number, p.board_id, p.item_number
+                          FROM work_items a CROSS JOIN work_items p
+                          WHERE a.board_id = $1 AND a.item_number = $2 AND p.board_id = $3 AND p.item_number = $4";
+    if let Some(predecessors) = &draft.predecessors {
+        const CLEAR: &str = "DELETE FROM work_item_links WHERE board_id = $1 AND item_number = $2";
+        transaction.execute(CLEAR, values![own.board_id, own.number]).await?;
+        for before in predecessors {
+            let values = values![own.board_id, own.number, before.board_id, before.number];
+            transaction.execute(INSERT, values).await?;
+        }
+    }
+    if let Some(successors) = &draft.successors {
+        transaction.execute(DELETE_SUCCESSORS, values![own.board_id, own.number]).await?;
+        for after in successors {
+            let values = values![after.board_id, after.number, own.board_id, own.number];
+            transaction.execute(INSERT, values).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The number of a new item on a board that [`touch_all`] has locked, so that no two get the same.
+async fn next_number(transaction: &mut Transaction, board: Uuid) -> ApiResult<i64> {
+    const COUNT: &str = "UPDATE boards SET last_item = last_item + 1 WHERE id = $1";
+    found(transaction.execute(COUNT, values![board]).await?)?;
+    let row = transaction.query_one("SELECT last_item FROM boards WHERE id = $1", values![board]).await?;
+    Ok(row.ok_or(ApiError::NotFound)?.get("last_item")?)
+}
+
+/// As [`touch`] for several boards, always in the same order, so that no two requests wait for each other.
+async fn touch_all(transaction: &mut Transaction, boards: &BTreeSet<Uuid>) -> db::Result<()> {
+    for board in boards {
+        touch(transaction, *board).await?;
+    }
+    Ok(())
 }
 
 /// Counts a change of a board. Always first in a transaction: whoever waits for the board then holds nothing that

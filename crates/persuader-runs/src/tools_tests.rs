@@ -36,6 +36,8 @@ impl Fake {
         search["priority"] = json!("must");
         search["agent"] = json!("Claude");
         search["attachments"] = json!(3);
+        search["predecessors"] = json!([{"board": "Web", "number": 2, "lane": "done"},
+                                        {"board": "App", "number": 7, "lane": "review"}]);
         if method != "GET" {
             let body = body.unwrap_or_default();
             let refused = self.refuses.is_some_and(|title| body["title"] == title);
@@ -110,7 +112,7 @@ async fn an_agent_sees_boards_and_milestones() {
     assert_eq!(
         project.overview().await.unwrap(),
         "Project: Shop\n  Sells\n  things\n\nMilestones:\n- \"Beta\", due 2027-03-31\n  Ten people use it\n\nBoards:\n\
-         - \"Web\", 2 open and 1 done work items\n  #3 user_story in in_progress: \"Search\", must, for Claude\n  \
+         - \"Web\", 2 open and 1 done work items\n  #3 user_story in in_progress: \"Search\", must, for Claude, blocked by #7 on \"App\"\n  \
          #1 user_story in backlog: \"Sign in\", milestone \"Beta\"\n"
     );
     let item = project.call("read_item", &json!({"board": "web", "number": "1"})).await.unwrap();

@@ -180,7 +180,7 @@ once on every server, without a restart. Extensions, in contrast, are for the to
 
 | Event | When | What the plugin gets, besides `settings` and `user` |
 |---|---|---|
-| `save-item` | a work item is created or edited | `project`, `board`, `lanes`, `item`, and `before` when it is edited |
+| `save-item` | a work item is created or edited, or comes from another board, where it has no number yet | `project`, `board`, `lanes`, `item`, and `before` when it is edited |
 | `move-item` | a work item goes to another lane | `project`, `board`, `lanes`, `item`, and the lane `to` |
 | `save-profile` | a profile is created or edited | `profile` with `name`, `description` and `config` |
 
@@ -290,12 +290,21 @@ person or to an **agent**, which is a name and no account: "Claude" is always of
 with `GET /api/v1/work?agent=Claude`, for example Claude Desktop through persuader-workbench. They work with the sign-in
 of a user and may do what that user may do.
 
+A work item can wait for others of its project, its **predecessors**, also on other boards; those that wait for it are its
+**successors**. It counts as blocked until all its predecessors are done. The boards show that, but nobody is kept from
+moving it. Work items cannot wait for each other in a circle.
+
+A work item can move to another board on which the user works. It gets a new number there and keeps its lane, comments and
+attachments. In another project it loses its milestone and links, and an assignee who does not work there.
+
 | Request | |
 |---|---|
 | `GET /api/v1/projects/<id>` | also has its `milestones` with the numbers of `open` and `done` work items |
 | `POST /api/v1/projects/<id>/milestones`, `PUT`, `DELETE /api/v1/milestones/<id>` | with `name`, `description`, `due` (a day such as `2027-03-31`), `reached`; `PUT` with the `version` that was changed |
 | `POST /api/v1/boards/<id>/items`, `PUT .../items/<number>` | with `milestone_id`; `PUT` without this key changes nothing about it |
 | the same | with `priority` (`must`, `should`, `could`, `wont` or `null`) and `agent` (a name or `null`); `PUT` without these keys keeps them, but an item with an `assignee_id` has no `agent` |
+| the same | with `predecessors` and `successors`, lists of `{ "board_id", "number" }`; `PUT` without a key keeps these links. The answers also have the name of the board, `title` and `lane` of each, and a board has `candidates`: the work items of the project in Backlog and Ready |
+| `POST /api/v1/boards/<id>/items/<number>/transfer` | moves it to the board `board_id`; the answer has its new `number` |
 | `GET /api/v1/work?agent=<name>` | the open work items of an agent on all boards that the user sees |
 | `GET`, `POST /api/v1/boards/<id>/items/<number>/attachments` | lists files, adds one with `name` and `content` (Base64) |
 | `GET`, `DELETE .../attachments/<file>` | the file as JSON with `name` and `content` (Base64) |
